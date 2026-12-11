@@ -69,6 +69,32 @@ impl EmsysApiClient {
         Ok(self.tenant_authenticated_request(method, path, &session.id_token, company_id))
     }
 
+    /// Platform requests use the operator's Firebase session and an explicit
+    /// company selection; tenant membership claims do not grant these operations.
+    pub async fn administration_request(
+        &self,
+        path: &str,
+        company: Option<&str>,
+    ) -> Result<RequestBuilder, ApiError> {
+        let session = self.session.refresh().await?;
+        Ok(self.administration_authenticated_request(path, company, &session.id_token))
+    }
+
+    fn administration_authenticated_request(
+        &self,
+        path: &str,
+        company: Option<&str>,
+        token: &str,
+    ) -> RequestBuilder {
+        let request = self
+            .authenticated_request(Method::POST, &format!("/platform/{path}"), token)
+            .timeout(std::time::Duration::from_secs(310));
+        match company {
+            Some(company) => request.header(COMPANY_HEADER, company),
+            None => request,
+        }
+    }
+
     fn tenant_authenticated_request(
         &self,
         method: Method,
@@ -153,5 +179,34 @@ mod tests {
             request.headers().get(COMPANY_HEADER).unwrap(),
             "64d5c0b0d1eab2aaf30b1818"
         );
+    }
+    #[test]
+    fn platform_request_uses_explicit_company_and_never_a_body_scope() {
+        let request = client()
+            .administration_authenticated_request(
+                "db/migrate",
+                Some("0123456789abcdef01234567"),
+                "fixture-token",
+            )
+            .json(&serde_json::json!({}))
+            .build()
+            .expect("request");
+        assert_eq!(
+            request.url().as_str(),
+            "https://api.embarqueros.com/v1/platform/db/migrate"
+        );
+        assert_eq!(
+            request.headers().get("x-company-id").expect("company"),
+            "0123456789abcdef01234567"
+        );
+        assert_eq!(
+            request.headers().get("authorization").expect("auth"),
+            "Bearer fixture-token"
+        );
+        let create = client()
+            .administration_authenticated_request("tenant/create", None, "fixture-token")
+            .build()
+            .expect("create request");
+        assert!(create.headers().get("x-company-id").is_none());
     }
 }

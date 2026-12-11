@@ -1,0 +1,325 @@
+use clap::{Args, Subcommand};
+use serde_json::json;
+
+use crate::{
+    application::administration::{AdministrationOperation, AdministrationService},
+    context::AppContext,
+};
+
+#[derive(Debug, Subcommand)]
+pub enum TenantCommand {
+    /// Create a company and empty database through the platform API.
+    Create(TenantCreateArgs),
+}
+#[derive(Debug, Args)]
+pub struct TenantCreateArgs {
+    #[arg(long)]
+    pub name: String,
+    #[arg(long)]
+    pub db_name: String,
+    #[arg(long)]
+    pub phone_number: Option<String>,
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub seed_auth: bool,
+}
+#[derive(Debug, Subcommand)]
+pub enum DbCommand {
+    /// Check the API server's database connection.
+    Ping,
+    /// Run migrations for exactly one company.
+    Migrate(CompanyArgs),
+    /// Seed one company's application catalogs and permissions.
+    Seed(SeedArgs),
+    /// Prepare a fresh company, first administrator, branch and employee link.
+    Prepare(PrepareArgs),
+}
+#[derive(Debug, Args)]
+pub struct CompanyArgs {
+    #[arg(long, value_parser = company_id)]
+    pub company: String,
+}
+#[derive(Debug, Args)]
+pub struct SeedArgs {
+    #[arg(long, value_parser = company_id)]
+    pub company: String,
+    #[arg(long, default_value = "all", value_parser = ["all", "permissions", "roles", "chart-accounts", "financial-controls", "barcode-statuses", "employee-catalogs", "reports"])]
+    pub target: String,
+}
+#[derive(Debug, Args)]
+pub struct PrepareArgs {
+    #[arg(long)]
+    pub name: String,
+    #[arg(long)]
+    pub db_name: String,
+    #[arg(long)]
+    pub admin_uid: String,
+    #[arg(long)]
+    pub admin_email: String,
+    #[arg(long)]
+    pub admin_name: Option<String>,
+    #[arg(long)]
+    pub branch_id: Option<u16>,
+    #[arg(long, requires = "company")]
+    pub resume: bool,
+    #[arg(long, value_parser = company_id, requires = "resume")]
+    pub company: Option<String>,
+}
+#[derive(Debug, Subcommand)]
+pub enum UserCommand {
+    /// Create a tenant user and link their existing Firebase identity.
+    Create(UserCreateArgs),
+    /// Recover company linking for an existing tenant user without recreating it.
+    SyncFirebase(UserSyncArgs),
+}
+#[derive(Debug, Args)]
+pub struct UserCreateArgs {
+    #[arg(long, value_parser = company_id)]
+    pub company: String,
+    #[arg(long)]
+    pub uid: String,
+    #[arg(long)]
+    pub email: String,
+    #[arg(long, default_value = "Administrador")]
+    pub role_name: String,
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub branch_id: u16,
+}
+#[derive(Debug, Args)]
+pub struct UserSyncArgs {
+    #[arg(long, value_parser = company_id)]
+    pub company: String,
+    #[arg(long)]
+    pub uid: String,
+}
+fn company_id(value: &str) -> Result<String, String> {
+    if value.len() == 24 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("supply one company ObjectID (24 hexadecimal characters); 'all' is not allowed".into())
+    }
+}
+impl TenantCommand {
+    pub fn operation(self) -> AdministrationOperation {
+        match self {
+            Self::Create(args) => AdministrationOperation::new(
+                "tenant/create",
+                None,
+                json!({
+                    "name": args.name, "dbName": args.db_name,
+                    "phoneNumber": args.phone_number.unwrap_or_default(), "seedAuth": args.seed_auth,
+                }),
+            ),
+        }
+    }
+}
+impl DbCommand {
+    pub fn operation(self) -> AdministrationOperation {
+        match self {
+            Self::Ping => AdministrationOperation::new("db/ping", None, json!({})),
+            Self::Migrate(args) => {
+                AdministrationOperation::new("db/migrate", Some(args.company), json!({}))
+            }
+            Self::Seed(args) => AdministrationOperation::new(
+                "db/seed",
+                Some(args.company),
+                json!({"target": args.target}),
+            ),
+            Self::Prepare(args) => AdministrationOperation::new(
+                "db/prepare",
+                args.company,
+                json!({
+                    "name": args.name, "dbName": args.db_name, "adminUid": args.admin_uid,
+                    "adminEmail": args.admin_email, "adminName": args.admin_name.unwrap_or_default(),
+                    "branchId": args.branch_id.unwrap_or_default(), "resume":args.resume,
+                }),
+            ),
+        }
+    }
+}
+impl UserCommand {
+    pub fn operation(self) -> AdministrationOperation {
+        match self {
+            Self::Create(args) => AdministrationOperation::new(
+                "user/create",
+                Some(args.company),
+                json!({
+                    "uid": args.uid, "email": args.email, "roleName": args.role_name, "branchId": args.branch_id,
+                }),
+            ),
+            Self::SyncFirebase(args) => AdministrationOperation::new(
+                "user/sync-firebase",
+                Some(args.company),
+                json!({"uid": args.uid}),
+            ),
+        }
+    }
+}
+pub async fn run(context: &AppContext, operation: AdministrationOperation) -> anyhow::Result<()> {
+    let result = AdministrationService::new(&context.config)
+        .execute(operation)
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn migrate_requires_exact_company_and_keeps_identity_out_of_body() {
+        let args = Cli::try_parse_from([
+            "emsys-cli",
+            "db",
+            "migrate",
+            "--company",
+            "0123456789abcdef01234567",
+        ])
+        .expect("valid command");
+        let Some(Command::Db { command }) = args.command else {
+            panic!("db command expected")
+        };
+        let operation = command.operation();
+        assert_eq!(operation.path, "db/migrate");
+        assert_eq!(
+            operation.company.as_deref(),
+            Some("0123456789abcdef01234567")
+        );
+        assert_eq!(operation.body, json!({}));
+        for id in ["all", "bad", ""] {
+            assert!(Cli::try_parse_from(["emsys-cli", "db", "migrate", "--company", id]).is_err());
+        }
+    }
+    #[test]
+    fn tenant_create_has_no_existing_company_selection() {
+        let args = Cli::try_parse_from([
+            "emsys-cli",
+            "tenant",
+            "create",
+            "--name",
+            "Company",
+            "--db-name",
+            "company_test",
+        ])
+        .expect("valid command");
+        let Some(Command::Tenant { command }) = args.command else {
+            panic!("tenant command expected")
+        };
+        let operation = command.operation();
+        assert_eq!(operation.path, "tenant/create");
+        assert!(operation.company.is_none());
+        assert_eq!(operation.body["seedAuth"], true);
+        assert_eq!(operation.body["dbName"], "company_test");
+    }
+    #[test]
+    fn user_create_requires_branch_and_sends_role() {
+        let command = [
+            "emsys-cli",
+            "user",
+            "create",
+            "--company",
+            "0123456789abcdef01234567",
+            "--uid",
+            "firebase-user",
+            "--email",
+            "user@example.test",
+            "--branch-id",
+            "7",
+        ];
+        let args = Cli::try_parse_from(command).expect("valid user");
+        let Some(Command::User { command }) = args.command else {
+            panic!("user command expected")
+        };
+        let operation = command.operation();
+        assert_eq!(operation.body["branchId"], 7);
+        assert_eq!(operation.body["roleName"], "Administrador");
+        assert!(operation.body.get("companyId").is_none());
+        assert!(
+            Cli::try_parse_from([
+                "emsys-cli",
+                "user",
+                "create",
+                "--company",
+                "0123456789abcdef01234567",
+                "--uid",
+                "user",
+                "--email",
+                "user@example.test"
+            ])
+            .is_err()
+        );
+    }
+    #[test]
+    fn recovery_is_a_separate_command() {
+        let args = Cli::try_parse_from([
+            "emsys-cli",
+            "user",
+            "sync-firebase",
+            "--company",
+            "0123456789abcdef01234567",
+            "--uid",
+            "user",
+        ])
+        .expect("valid recovery");
+        let Some(Command::User { command }) = args.command else {
+            panic!("user command expected")
+        };
+        assert_eq!(command.operation().path, "user/sync-firebase");
+    }
+    #[test]
+    fn prepare_requires_identity_and_seed_targets_are_bounded() {
+        assert!(
+            Cli::try_parse_from([
+                "emsys-cli",
+                "db",
+                "prepare",
+                "--name",
+                "Company",
+                "--db-name",
+                "company_test"
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "emsys-cli",
+                "db",
+                "seed",
+                "--company",
+                "0123456789abcdef01234567",
+                "--target",
+                "invalid"
+            ])
+            .is_err()
+        );
+    }
+    #[test]
+    fn prepare_resume_requires_explicit_company() {
+        let args = [
+            "emsys-cli",
+            "db",
+            "prepare",
+            "--name",
+            "Company",
+            "--db-name",
+            "company_test",
+            "--admin-uid",
+            "uid",
+            "--admin-email",
+            "admin@example.test",
+            "--resume",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        let mut valid = args.to_vec();
+        valid.extend(["--company", "0123456789abcdef01234567"]);
+        let parsed = Cli::try_parse_from(valid).expect("scoped resume");
+        let Some(Command::Db { command }) = parsed.command else {
+            panic!("db command expected")
+        };
+        let operation = command.operation();
+        assert!(operation.company.is_some());
+        assert_eq!(operation.body["resume"], true);
+    }
+}

@@ -1,3 +1,4 @@
+pub mod admin;
 use std::io::{self, Write};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -30,6 +31,21 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Platform company provisioning (requires an operator grant).
+    Tenant {
+        #[command(subcommand)]
+        command: admin::TenantCommand,
+    },
+    /// Platform database administration (requires an operator grant).
+    Db {
+        #[command(subcommand)]
+        command: admin::DbCommand,
+    },
+    /// Platform user provisioning (requires an operator grant).
+    User {
+        #[command(subcommand)]
+        command: admin::UserCommand,
+    },
     /// Show the current CLI version information.
     Version,
 
@@ -205,6 +221,9 @@ pub enum CliPaymentMethod {
 
 pub async fn run(context: &AppContext, command: Command) -> anyhow::Result<()> {
     match command {
+        Command::Tenant { command } => admin::run(context, command.operation()).await,
+        Command::Db { command } => admin::run(context, command.operation()).await,
+        Command::User { command } => admin::run(context, command.operation()).await,
         Command::Version => {
             println!("emsys-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(())

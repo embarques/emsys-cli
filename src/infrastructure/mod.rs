@@ -11,3 +11,5 @@ pub mod journal;
 pub mod query;
 pub mod session;
 pub mod session_store;
+
+pub mod administration;
