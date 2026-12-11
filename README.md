@@ -16,6 +16,21 @@ cargo run -- version
 
 Running with a subcommand executes the CLI action and exits.
 
+```bash
+cargo run -- income search --field status --value open
+cargo run -- income show 32661
+cargo run -- income close 32661
+cargo run -- income open 32661
+cargo run -- income add-transaction \
+  --statement-id 32661 \
+  --transaction-type expense \
+  --amount 42.50 \
+  --employee-id 7 \
+  --account-id 30 \
+  --source-account-id 10 \
+  --description "Fuel"
+```
+
 ## Quality checks
 
 ```bash
@@ -23,3 +38,56 @@ cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
+
+## Install the executable
+
+```sh
+./scripts/install.sh
+export PATH="/opt/emsys/bin:$PATH"
+emsys-cli --help
+```
+
+The installer builds the Rust executable as your normal user and installs it in
+`/opt/emsys/bin`. Only the installation uses sudo when the destination needs it.
+Override the destination with `./scripts/install.sh --bin-dir /your/bin` and put
+that directory in PATH. macOS/Ubuntu use the same commands; Git Bash on Windows
+can use a writable `--bin-dir` and the installer handles the `.exe` suffix.
+
+## Company/database onboarding
+
+These are native Rust commands using the EMSYS API, not wrappers around a Go
+executable. Deploy the matching API onboarding endpoints before using them.
+Configure the existing `EMSYS_API_URL`, `FIREBASE_WEB_API_KEY`, and
+`FIREBASE_PROJECT_ID` and sign in with an authorized platform operator:
+
+```sh
+emsys-cli auth login
+emsys-cli db ping
+emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
+emsys-cli db migrate --company COMPANY_OBJECTID
+emsys-cli db seed --company COMPANY_OBJECTID --target all
+emsys-cli user create --company COMPANY_OBJECTID --uid FIREBASE_UID --email admin@example.com --role-name Administrador --branch-id 1
+emsys-cli user sync-firebase --company COMPANY_OBJECTID --uid FIREBASE_UID
+```
+
+For a fresh company without a legacy import, `db prepare` can create the company,
+first administrator, branch and employee link together:
+
+```sh
+emsys-cli db prepare --name 'Example Shipping' --db-name example_shipping --admin-uid FIREBASE_UID --admin-email admin@example.com
+```
+
+After a partial setup, inspect the company and use the same request with
+`--resume --company COMPANY_OBJECTID`. For legacy imports, import legacy numeric
+users/branches first, then create the initial administrator to avoid collisions.
+User linking failures recover with `user sync-firebase`, without duplicating users.
+
+The API requires a trusted Firebase `emsysOperations` custom claim containing
+boolean true for the exact operation (e.g. `tenant.create`, `db.migrate`,
+`user.create`). Tenant Administrator roles do not confer platform authority.
+A Firebase project administrator assigns operator grants out of band; the CLI
+cannot grant itself access. Service-account credentials stay on the API host.
+Existing-company commands require one explicit ObjectID; `--company all` is
+rejected. Database work runs only on the server, using established provisioning,
+seeding and transaction logic. No Go installation or MongoDB driver is required
+on the Rust client machine.
