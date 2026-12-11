@@ -91,3 +91,19 @@ Existing-company commands require one explicit ObjectID; `--company all` is
 rejected. Database work runs only on the server, using established provisioning,
 seeding and transaction logic. No Go installation or MongoDB driver is required
 on the Rust client machine.
+
+## Choose an environment file
+
+Use `--env PATH` with any command or the terminal interface:
+
+```sh
+emsys-cli --env "$HOME/.config/emsys/company.env" auth login
+emsys-cli --env "$HOME/.config/emsys/company.env" db ping
+emsys-cli --env "$HOME/.config/emsys/company.env"
+```
+
+`--env-file` is an alias. Exported environment variables take precedence over file
+values. Without the flag, the existing automatic `.env` lookup remains in effect.
+An explicit missing, unreadable or malformed file fails before executing a command;
+its contents are never included in the error message. The file supplies the existing
+`EMSYS_API_URL`, `FIREBASE_WEB_API_KEY` and `FIREBASE_PROJECT_ID` settings.

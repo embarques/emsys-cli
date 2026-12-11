@@ -1,4 +1,4 @@
-use std::env;
+use std::{collections::HashMap, env, path::Path};
 
 use thiserror::Error;
 
@@ -20,6 +20,9 @@ pub struct FirebaseConfig {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
+    #[error("could not read or parse the specified environment file")]
+    EnvFile,
+
     #[error("missing required environment variable: {0}")]
     Missing(&'static str),
 
@@ -29,12 +32,33 @@ pub enum ConfigError {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, ConfigError> {
-        dotenvy::dotenv().ok();
+        Self::from_env_file(None)
+    }
 
+    pub fn from_env_file(path: Option<&Path>) -> Result<Self, ConfigError> {
+        let Some(path) = path else {
+            dotenvy::dotenv().ok();
+            return Self::from_values(
+                required_env(EMSYS_API_URL)?,
+                required_env(FIREBASE_WEB_API_KEY)?,
+                required_env(FIREBASE_PROJECT_ID)?,
+            );
+        };
+        let mut values = HashMap::new();
+        for entry in dotenvy::from_path_iter(path).map_err(|_| ConfigError::EnvFile)? {
+            let (key, value) = entry.map_err(|_| ConfigError::EnvFile)?;
+            values.entry(key).or_insert(value);
+        }
+        let value = |name| {
+            env::var(name)
+                .ok()
+                .or_else(|| values.get(name).cloned())
+                .ok_or(ConfigError::Missing(name))
+        };
         Self::from_values(
-            required_env(EMSYS_API_URL)?,
-            required_env(FIREBASE_WEB_API_KEY)?,
-            required_env(FIREBASE_PROJECT_ID)?,
+            value(EMSYS_API_URL)?,
+            value(FIREBASE_WEB_API_KEY)?,
+            value(FIREBASE_PROJECT_ID)?,
         )
     }
 
