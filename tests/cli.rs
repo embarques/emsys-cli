@@ -63,3 +63,18 @@ fn parses_income_add_transaction_command() {
     };
     assert!(matches!(*command, IncomeCommand::AddTransaction(_)));
 }
+
+#[test]
+fn parses_environment_path_before_command_and_for_tui() {
+    for args in [
+        vec!["emsys-cli", "--env", "company.env", "version"],
+        vec!["emsys-cli", "--env", "company.env"],
+    ] {
+        let cli = Cli::try_parse_from(args).expect("environment flag should parse");
+        assert_eq!(
+            cli.env_file.as_deref(),
+            Some(std::path::Path::new("company.env"))
+        );
+    }
+    assert!(Cli::try_parse_from(["emsys-cli", "--env"]).is_err());
+}

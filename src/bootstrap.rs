@@ -8,6 +8,10 @@ pub fn init_tracing() {
 }
 
 pub fn build_context() -> anyhow::Result<AppContext> {
-    let config = AppConfig::from_env()?;
+    build_context_with_env(None)
+}
+
+pub fn build_context_with_env(path: Option<&std::path::Path>) -> anyhow::Result<AppContext> {
+    let config = AppConfig::from_env_file(path)?;
     Ok(AppContext::new(config))
 }

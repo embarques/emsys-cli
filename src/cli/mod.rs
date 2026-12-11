@@ -25,6 +25,15 @@ use crate::{
     about = "EMSYS command-line and terminal interface"
 )]
 pub struct Cli {
+    /// Load configuration from this .env file; exported variables take precedence.
+    #[arg(
+        long = "env",
+        visible_alias = "env-file",
+        global = true,
+        value_name = "PATH"
+    )]
+    pub env_file: Option<std::path::PathBuf>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
