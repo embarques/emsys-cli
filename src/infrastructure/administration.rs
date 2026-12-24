@@ -39,6 +39,16 @@ impl AdministrationClient {
             .send()
             .await?;
         let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            anyhow::bail!(
+                "Administration authentication failed (HTTP 401): replace api.access_token in db.toml or EMSYS_API_TOKEN with a valid Firebase operator token; no saved login session is used"
+            );
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            anyhow::bail!(
+                "Administration not authorized (HTTP 403): the configured Firebase token needs the exact emsysOperations grant for this command"
+            );
+        }
         // Do not echo untrusted proxy responses, request headers or credential material.
         let envelope: AdministrationResponse = response.json().await
             .map_err(|_| anyhow::anyhow!("Administration API returned HTTP {} without a valid response; verify the matching API version is deployed", status.as_u16()))?;

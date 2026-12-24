@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use crate::infrastructure::{
     auth::AuthSession,
-    config::AppConfig,
+    config::{ApiToken, AppConfig},
     session::{SessionError, SessionManager},
 };
 
@@ -14,6 +14,7 @@ pub struct EmsysApiClient {
     http: Client,
     base_url: String,
     session: SessionManager,
+    administration_token: Option<ApiToken>,
 }
 
 #[derive(Debug, Error)]
@@ -27,6 +28,11 @@ pub enum ApiError {
     #[error("authenticated Firebase user has no companyId claim")]
     MissingCompany,
 
+    #[error(
+        "configure EMSYS_API_TOKEN in the environment or .env (tools also accepts api.access_token in db.toml); migration commands do not use auth login"
+    )]
+    MissingAdministrationToken,
+
     #[error("EMSYS API authentication verification failed with status {0}")]
     Verification(u16),
 }
@@ -37,6 +43,7 @@ impl EmsysApiClient {
             http: Client::new(),
             base_url: config.api_url.trim_end_matches('/').to_string(),
             session: SessionManager::new(&config.firebase),
+            administration_token: config.administration_token.clone(),
         }
     }
 
@@ -69,15 +76,18 @@ impl EmsysApiClient {
         Ok(self.tenant_authenticated_request(method, path, &session.id_token, company_id))
     }
 
-    /// Platform requests use the operator's Firebase session and an explicit
+    /// Platform requests use the configured operator Firebase token and an explicit
     /// company selection; tenant membership claims do not grant these operations.
     pub async fn administration_request(
         &self,
         path: &str,
         company: Option<&str>,
     ) -> Result<RequestBuilder, ApiError> {
-        let session = self.session.refresh().await?;
-        Ok(self.administration_authenticated_request(path, company, &session.id_token))
+        let token = self
+            .administration_token
+            .as_ref()
+            .ok_or(ApiError::MissingAdministrationToken)?;
+        Ok(self.administration_authenticated_request(path, company, token.as_str()))
     }
 
     fn administration_authenticated_request(
@@ -125,6 +135,7 @@ mod tests {
     fn client() -> EmsysApiClient {
         EmsysApiClient::new(&AppConfig {
             api_url: "https://api.embarqueros.com".into(),
+            administration_token: None,
             firebase: FirebaseConfig {
                 web_api_key: "firebase-key".into(),
                 project_id: "emsys-project".into(),
@@ -208,5 +219,27 @@ mod tests {
             .build()
             .expect("create request");
         assert!(create.headers().get("x-company-id").is_none());
+    }
+}
+
+#[cfg(test)]
+mod configured_auth_tests {
+    use super::*;
+    use crate::infrastructure::config::FirebaseConfig;
+
+    #[tokio::test]
+    async fn platform_auth_never_falls_back_to_saved_sessions() {
+        let config = AppConfig {
+            api_url: "https://example.test".into(),
+            firebase: FirebaseConfig {
+                web_api_key: String::new(),
+                project_id: String::new(),
+            },
+            administration_token: None,
+        };
+        let result = EmsysApiClient::new(&config)
+            .administration_request("db/ping", None)
+            .await;
+        assert!(matches!(result, Err(ApiError::MissingAdministrationToken)));
     }
 }

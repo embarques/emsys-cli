@@ -1,11 +1,17 @@
-.PHONY: build install-cli check
+.PHONY: build build-cli install-cli check
 
-# All CLI implementation and installation belong to this Rust repository.
-build:
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+SUDO ?= sudo
+
+# Build as the current user; elevate only the final installation if needed.
+build: build-cli
+
+build-cli:
 	cargo build --release --locked
 
 install-cli:
-	./scripts/install.sh $(INSTALL_ARGS)
+	SUDO="$(SUDO)" ./scripts/install.sh --bin-dir "$(BINDIR)" $(INSTALL_ARGS)
 
 check:
 	cargo fmt --check
