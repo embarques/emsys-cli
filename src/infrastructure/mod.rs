@@ -20,3 +20,5 @@ pub mod migration;
 pub mod migration_firebase;
 pub mod migration_import;
 pub mod migration_schema;
+
+pub mod migration_loan_ids;

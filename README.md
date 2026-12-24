@@ -91,8 +91,18 @@ The additional TOML parser (MIT/Apache-2.0), MongoDB driver (Apache-2.0), JWT
 library (MIT), chrono and futures-util support parsing, direct persistence,
 standard service-account authentication, dates and bounded async cursors.
 
-Current safety limits: legacy ObjectID loan history and legacy route/crew
-references are rejected before migration writes; they are not silently converted.
+Legacy ObjectID loan history now converts through the native Rust migration.
+Preview it with `emsys-cli --config ./db.toml db migrate-loan-ids --company COMPANY_ID`;
+add `--apply` to commit. Normal `db migrate` also performs this conversion.
+IDs and references change atomically with counters and audit records; stored
+financial fields, dates and lifecycle state remain unchanged. IDs already numeric
+are preserved. Run with staff/legacy writes stopped and a backup available.
+The rewrite is bounded to 20,000 source/reference records, 32 MiB and 45 seconds
+per atomic attempt; exceeding a limit or invalid/dangling references stops it.
+Already numeric tenants use a counter-only fast path. Preview mappings are advisory:
+apply rebuilds them from its own transaction snapshot, so keep the target frozen.
+
+Legacy route/crew references remain rejected before general migration writes.
 This port is not yet a claim of complete historical Go migration parity.
 Do not use it for cutover without your manual disposable-tenant rehearsal.
 No tests or live migrations were run for this port at the user's request.

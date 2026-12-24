@@ -257,16 +257,6 @@ impl NativeMigration {
     }
     pub(crate) async fn migrate(&self, db: &Database, tenant: &Document) -> Result<()> {
         // Fail before writes rather than silently applying an incomplete historical conversion.
-        for collection in ["loans", "loan_transactions"] {
-            ensure!(
-                db.collection::<Document>(collection)
-                    .count_documents(doc! {"_id":{"$type":"objectId"}})
-                    .limit(1)
-                    .await?
-                    == 0,
-                "legacy ObjectID loan history requires a reviewed conversion before this migration"
-            );
-        }
         for collection in ["routes", "vehicle_routes"] {
             ensure!(
                 db.collection::<Document>(collection)
@@ -277,6 +267,7 @@ impl NativeMigration {
                 "legacy route/crew references require reconciliation before migration"
             );
         }
+        self.migrate_loan_ids(db, true).await?;
         self.indexes(db).await?;
         self.seed(db, "all").await?;
         self.client.database(&self.config.registry_database).collection::<Document>("companies").update_one(doc!{"_id":tenant.get("_id").context("company ID missing")?.clone(),"invoice_sequence":Bson::Null},doc!{"$set":{"invoice_sequence":sequence()}}).await?;
