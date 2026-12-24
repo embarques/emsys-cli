@@ -5,11 +5,11 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
 use mongodb::{
-    Database,
+    ClientSession, Database,
     bson::{Bson, DateTime, Document, doc},
 };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 fn date(value: &str) -> Result<DateTime> {
     if let Ok(value) = chrono::DateTime::parse_from_rfc3339(value) {
         return Ok(DateTime::from_millis(value.timestamp_millis()));
@@ -24,7 +24,112 @@ fn date(value: &str) -> Result<DateTime> {
             .timestamp_millis(),
     ))
 }
+type EmployeeCatalog = HashMap<String, (String, bool)>;
+
+fn employee_catalog_label(catalog: &mut EmployeeCatalog, value: &str) -> Result<String> {
+    let value = value.trim();
+    ensure!(!value.is_empty(), "employee catalog name required");
+    let key = value.to_lowercase();
+    if let Some((name, active)) = catalog.get(&key) {
+        ensure!(*active, "employee catalog entry {name} is inactive");
+        return Ok(name.clone());
+    }
+    // Preserve previously unknown source labels instead of guessing equivalents.
+    catalog.insert(key, (value.to_string(), true));
+    Ok(value.to_string())
+}
+
 impl NativeMigration {
+    async fn employee_catalog(&self, db: &Database, collection: &str) -> Result<EmployeeCatalog> {
+        let mut cursor = db
+            .collection::<Document>(collection)
+            .find(doc! {})
+            .projection(doc! {"name":1,"active":1})
+            .limit(65536)
+            .batch_size(200)
+            .await?;
+        let mut catalog = EmployeeCatalog::new();
+        while let Some(item) = cursor.try_next().await? {
+            let name = string(&item, "name");
+            ensure!(
+                !name.is_empty(),
+                "blank employee catalog entry in {collection}"
+            );
+            ensure!(
+                catalog
+                    .insert(
+                        name.to_lowercase(),
+                        (name, item.get_bool("active").unwrap_or(false))
+                    )
+                    .is_none(),
+                "ambiguous employee catalog names in {collection}"
+            );
+        }
+        ensure!(
+            catalog.len() <= 65535,
+            "employee catalog exceeds uint16 capacity"
+        );
+        Ok(catalog)
+    }
+
+    async fn ensure_employee_catalog(
+        &self,
+        db: &Database,
+        collection: &str,
+        name: &str,
+        actor: &Document,
+        session: &mut ClientSession,
+    ) -> Result<()> {
+        let mut cursor = db
+            .collection::<Document>(collection)
+            .find(doc! {"name":name})
+            .collation(
+                mongodb::options::Collation::builder()
+                    .locale("en".to_string())
+                    .strength(mongodb::options::CollationStrength::Secondary)
+                    .build(),
+            )
+            .limit(2)
+            .session(&mut *session)
+            .await?;
+        let mut matches = Vec::new();
+        while let Some(item) = cursor.next(&mut *session).await.transpose()? {
+            matches.push(item);
+        }
+        drop(cursor);
+        ensure!(
+            matches.len() <= 1,
+            "ambiguous employee catalog entry {name}"
+        );
+        if let Some(item) = matches.first() {
+            ensure!(
+                item.get_bool("active").unwrap_or(false) && string(item, "name") == name,
+                "employee catalog changed or is inactive; preview again"
+            );
+            return Ok(());
+        }
+        let id = self.next_id(db, collection, 65535, session).await?;
+        let now = DateTime::now();
+        db.collection::<Document>(collection)
+            .insert_one(doc! {
+                "_id":id as i32,"name":name,"active":true,"translations":{"en":name},
+                "createdAt":now,"updatedAt":now
+            })
+            .session(&mut *session)
+            .await?;
+        self.audit(
+            db,
+            session,
+            actor,
+            collection,
+            Bson::Int32(id as i32),
+            "CREATE",
+            "Preserved legacy employee catalog label",
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn import_employees(
         &self,
         db: &Database,
@@ -42,6 +147,8 @@ impl NativeMigration {
             "employee extract must include every totalCount row"
         );
         let apply = body["apply"].as_bool().unwrap_or(false);
+        let mut titles = self.employee_catalog(db, "employee_titles").await?;
+        let mut departments = self.employee_catalog(db, "employee_departments").await?;
         let mut seen = HashSet::new();
         let mut work = Vec::new();
         for row in rows {
@@ -89,19 +196,8 @@ impl NativeMigration {
                 !string(&branch, "name").is_empty() && !string(&branch, "code").is_empty(),
                 "branch name and code required"
             );
-            for (collection, name) in [
-                ("employee_titles", title),
-                ("employee_departments", department),
-            ] {
-                ensure!(
-                    db.collection::<Document>(collection)
-                        .count_documents(doc! {"name":name,"active":true})
-                        .limit(1)
-                        .await?
-                        == 1,
-                    "employee title/department must match an active tenant catalog"
-                );
-            }
+            let title = employee_catalog_label(&mut titles, title)?;
+            let department = employee_catalog_label(&mut departments, department)?;
             let mut employee = doc! {"name":name,"title":title,"department":department,"email":row["email"].as_str().unwrap_or_default().trim(),"active":row["active"].as_bool().unwrap_or(true),"branch":{"_id":branch_id as i32,"name":string(&branch,"name"),"code":string(&branch,"code")}};
             if let Some(value) = row["date_hire"].as_str().filter(|s| !s.trim().is_empty()) {
                 employee.insert("startDate", date(value)?);
@@ -139,7 +235,11 @@ impl NativeMigration {
                 self.transaction(async |session|{
      let actor=self.actor(db,session).await?;let mappings=db.collection::<Document>("legacy_employee_id_mappings");
      if let Some(current)=mappings.find_one(doc!{"_id":key.clone()}).session(&mut *session).await?{return Ok(json!({"legacyEmployeeId":legacy,"emsysEmployeeId":number(current.get("emsysEmployeeId")).context("invalid mapping")?,"status":"existing"}))}
-     let id=self.next_id(db,"employees",65535,session).await?;let mut item=employee.clone().context("missing prepared employee")?;item.insert("_id",id as i32);let now=DateTime::now();item.insert("createdAt",now);item.insert("updatedAt",now);item.insert("createdBy",actor.clone());item.insert("updatedBy",actor.clone());
+     let mut item=employee.clone().context("missing prepared employee")?;
+     for (collection,field) in [("employee_titles","title"),("employee_departments","department")] {
+         self.ensure_employee_catalog(db,collection,item.get_str(field).context("employee catalog name missing")?,&actor,session).await?;
+     }
+     let id=self.next_id(db,"employees",65535,session).await?;item.insert("_id",id as i32);let now=DateTime::now();item.insert("createdAt",now);item.insert("updatedAt",now);item.insert("createdBy",actor.clone());item.insert("updatedBy",actor.clone());
      db.collection::<Document>("employees").insert_one(item).session(&mut *session).await?;mappings.insert_one(doc!{"_id":key.clone(),"emsysEmployeeId":id as i32,"createdAt":now}).session(&mut *session).await?;self.audit(db,session,&actor,"employees",Bson::Int32(id as i32),"CREATE","Imported legacy employee").await?;Ok(json!({"legacyEmployeeId":legacy,"emsysEmployeeId":id,"status":"created"}))
     }).await
             };
@@ -362,5 +462,41 @@ impl NativeMigration {
    self.audit(db,session,&actor,collection,Bson::Int64(id),"UPDATE","Imported reviewed legacy catalog entry").await?;
    let item=col.find_one(doc!{"_id":id}).session(session).await?.context("catalog readback missing")?;Ok(json!({"status":if created{201}else{200},"payload":{"success":true,"data":json_value(Bson::Document(item))}}))
   }).await
+    }
+}
+
+#[cfg(test)]
+mod employee_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_meaning_and_reuses_existing_casing() {
+        let mut catalog = EmployeeCatalog::from([
+            ("employee".into(), ("Employee".into(), true)),
+            ("administrator".into(), ("Administrator".into(), true)),
+        ]);
+        assert_eq!(
+            employee_catalog_label(&mut catalog, " employee ").unwrap(),
+            "Employee"
+        );
+        assert_eq!(
+            employee_catalog_label(&mut catalog, "manager").unwrap(),
+            "manager"
+        );
+        assert_eq!(
+            employee_catalog_label(&mut catalog, "MANAGER").unwrap(),
+            "manager"
+        );
+        assert_eq!(
+            employee_catalog_label(&mut EmployeeCatalog::new(), "driver").unwrap(),
+            "driver"
+        );
+    }
+
+    #[test]
+    fn inactive_labels_remain_blocked() {
+        let mut catalog = EmployeeCatalog::from([("manager".into(), ("Manager".into(), false))]);
+        assert!(employee_catalog_label(&mut catalog, "manager").is_err());
+        assert!(employee_catalog_label(&mut catalog, " ").is_err());
     }
 }
