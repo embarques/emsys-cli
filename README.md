@@ -107,3 +107,36 @@ values. Without the flag, the existing automatic `.env` lookup remains in effect
 An explicit missing, unreadable or malformed file fails before executing a command;
 its contents are never included in the error message. The file supplies the existing
 `EMSYS_API_URL`, `FIREBASE_WEB_API_KEY` and `FIREBASE_PROJECT_ID` settings.
+
+## Legacy migration commands
+
+The Go CLI in `emsys-api` is retired. Build/install this Rust repository with
+`make install-cli` (or `./scripts/install.sh`); the API image contains only the API.
+Replace any old Go executable selected by PATH before running migration tools.
+
+```sh
+emsys-cli db import-legacy-employees --company COMPANY_OBJECTID --input employees.json
+emsys-cli db import-legacy-employees --company COMPANY_OBJECTID --input employees.json --apply
+emsys-cli db import-legacy-user-activities --company COMPANY_OBJECTID --input activities.json
+emsys-cli db import-legacy-user-activities --company COMPANY_OBJECTID --input activities.json --apply
+```
+
+Preview is the default. Files are bounded to 16 MiB; employee extracts must be
+complete (`success`, `totalCount`, `data`) and activity arrays contain 1–1000 rows.
+JSON numeric text is preserved. Existing server validation, durable employee-ID
+mappings and idempotent activity imports remain authoritative. Employee apply
+uses the authenticated operator UID as its tenant audit user; that user must
+exist in the selected tenant. `--expected-actor-uid` can assert the expected authenticated UID; it cannot override the audit actor. There is no client-supplied `--actor-uid` override.
+Each command requires its exact trusted `emsysOperations` grant:
+`db.import-legacy-employees` or `db.import-legacy-user-activities`. Tenant roles
+alone cannot authorize imports. Deploy the matching API contract first.
+
+Administrator preparation accepts `--expected-company-id` as an alias for
+`--company` with `--resume`, preserving the migration tool's registry identity
+guard. It emits one JSON object on stdout, including `firebaseLinked:true` only
+after server-side linking succeeds. The API validates existing Firebase company
+associations before MongoDB preparation and preserves unrelated profile fields.
+Service-account credentials stay on the API server; `--service-account` is not a
+Rust CLI flag. Configure the migration caller to use this Rust executable and
+its authenticated API environment, rather than passing MongoDB/Admin SDK settings.
+Full `db migrate --company COMPANY_OBJECTID` includes loan-ID migration.

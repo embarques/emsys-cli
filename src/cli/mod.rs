@@ -231,7 +231,7 @@ pub enum CliPaymentMethod {
 pub async fn run(context: &AppContext, command: Command) -> anyhow::Result<()> {
     match command {
         Command::Tenant { command } => admin::run(context, command.operation()).await,
-        Command::Db { command } => admin::run(context, command.operation()).await,
+        Command::Db { command } => admin::run(context, command.operation()?).await,
         Command::User { command } => admin::run(context, command.operation()).await,
         Command::Version => {
             println!("emsys-cli {}", env!("CARGO_PKG_VERSION"));

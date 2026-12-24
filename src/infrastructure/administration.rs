@@ -2,6 +2,13 @@ use crate::infrastructure::{api::EmsysApiClient, config::AppConfig};
 use serde::Deserialize;
 use serde_json::Value;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct AdministrationFailure {
+    message: String,
+    pub data: Value,
+}
+
 pub struct AdministrationClient {
     api: EmsysApiClient,
 }
@@ -53,12 +60,16 @@ fn administration_result(
             .filter(|id| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
             .map(|id| format!(" (company: {id})"))
             .unwrap_or_default();
-        anyhow::bail!(
-            "Administration failed (HTTP {}): {}{}",
-            status.as_u16(),
-            envelope.message,
-            recovery
-        );
+        return Err(AdministrationFailure {
+            message: format!(
+                "Administration failed (HTTP {}): {}{}",
+                status.as_u16(),
+                envelope.message,
+                recovery
+            ),
+            data: envelope.data,
+        }
+        .into());
     }
     Ok(envelope.data)
 }
