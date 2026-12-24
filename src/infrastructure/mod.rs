@@ -13,3 +13,10 @@ pub mod session;
 pub mod session_store;
 
 pub mod administration;
+
+pub mod migration_config;
+
+pub mod migration;
+pub mod migration_firebase;
+pub mod migration_import;
+pub mod migration_schema;

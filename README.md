@@ -54,126 +54,47 @@ Override the destination with `./scripts/install.sh --bin-dir /your/bin` and put
 that directory in PATH. macOS/Ubuntu use the same commands; Git Bash on Windows
 can use a writable `--bin-dir` and the installer handles the `.exe` suffix.
 
-## Company/database onboarding
+## Direct MongoDB/Firebase migration
 
-These are native Rust commands using the EMSYS API, not wrappers around a Go
-executable. Deploy the matching API onboarding endpoints before using them.
-Configure `EMSYS_API_URL` and `EMSYS_API_TOKEN` in a private `.env` or exported
-environment. The token must be a valid Firebase operator ID token. Migration
-commands use it directly: no `auth login`, saved session, Firebase web API key or
-project ID is needed. `tools/pg2mongo` also accepts `[api] access_token` in db.toml
-and passes it to Rust through the child environment, never command arguments:
+Install the native Rust executable from this repository:
 
 ```sh
-emsys-cli db ping
-emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
-emsys-cli db migrate --company COMPANY_OBJECTID
-emsys-cli db seed --company COMPANY_OBJECTID --target all
-emsys-cli user create --company COMPANY_OBJECTID --uid FIREBASE_UID --email admin@example.com --role-name Administrador --branch-id 1
-emsys-cli user sync-firebase --company COMPANY_OBJECTID --uid FIREBASE_UID
+make install-cli
 ```
 
-For a fresh company without a legacy import, `db prepare` can create the company,
-first administrator, branch and employee link together:
+It installs `/usr/local/bin/emsys-cli`. `PREFIX`, `BINDIR` and `SUDO` overrides
+remain supported. There is no Go helper, Go compiler, API checkout or HTTP API
+required by this build or by migration operations.
+
+From the directory holding your existing private db.toml:
 
 ```sh
-emsys-cli db prepare --name 'Example Shipping' --db-name example_shipping --admin-uid FIREBASE_UID --admin-email admin@example.com
+emsys-cli --config ./db.toml db ping
+pg2mongo prepare-admin
+pg2mongo transfer all --start-date 2026-11-01 --end-date 2026-11-30
 ```
 
-After a partial setup, inspect the company and use the same request with
-`--resume --company COMPANY_OBJECTID`. For legacy imports, import legacy numeric
-users/branches first, then create the initial administrator to avoid collisions.
-User linking failures recover with `user sync-firebase`, without duplicating users.
+Rust reads `[mongo] uri`, username/password, registry_db and db, plus
+`[admin] service_account` and uid. The configured tenant database must match the
+selected registered company. Relative service-account paths resolve beside the
+TOML file. Normal source PostgreSQL/legacy extraction stays in tools.
+For .env-only operations use `--env PATH` or automatic .env discovery:
+`MONGO_URI`, `MONGO_CLIENT_DATABASE`, optional MONGO_USERNAME/MONGO_PASSWORD,
+MONGO_AUTH_SOURCE/MONGO_REPLICA_SET, and FIREBASE_SERVICE_ACCOUNT_JSON.
+No EMSYS API URL, bearer token, emsysOperations claim or auth login is used.
+Firebase uses the authorized local service-account file and IAM permissions.
 
-The API requires a trusted Firebase `emsysOperations` custom claim containing
-boolean true for the exact operation (e.g. `tenant.create`, `db.migrate`,
-`user.create`). Tenant Administrator roles do not confer platform authority.
-A Firebase project administrator assigns operator grants out of band; the CLI
-cannot grant itself access. Service-account credentials stay on the API host.
-Existing-company commands require one explicit ObjectID; `--company all` is
-rejected. Database work runs only on the server, using established provisioning,
-seeding and transaction logic. No Go installation or MongoDB driver is required
-on the Rust client machine.
+Migration commands use the official Rust MongoDB driver and standard service-account
+JWT/OAuth authentication directly with Google. Credentials are redacted and never
+sent on argv. Existing interactive login/TUI API behavior remains separate.
+The additional TOML parser (MIT/Apache-2.0), MongoDB driver (Apache-2.0), JWT
+library (MIT), chrono and futures-util support parsing, direct persistence,
+standard service-account authentication, dates and bounded async cursors.
 
-## Choose an environment file
-
-Use `--env PATH` with any command or the terminal interface:
-
-```sh
-emsys-cli --env "$HOME/.config/emsys/company.env" db ping
-emsys-cli --env "$HOME/.config/emsys/company.env"
-```
-
-`--env-file` is an alias. Exported environment variables take precedence over file
-values. Without the flag, the existing automatic `.env` lookup remains in effect.
-An explicit missing, unreadable or malformed file fails before executing a command;
-its contents are never included in the error message. For platform migration
-commands, the file needs only `EMSYS_API_URL` and `EMSYS_API_TOKEN`. The normal
-interactive auth/income/TUI flow still uses `FIREBASE_WEB_API_KEY`,
-`FIREBASE_PROJECT_ID` and its existing session mechanism.
-
-## Legacy migration commands
-
-The Go CLI in `emsys-api` is retired. Build/install this Rust repository with
-`make install-cli` (or `./scripts/install.sh`); the API image contains only the API.
-Replace any old Go executable selected by PATH before running migration tools.
-
-```sh
-emsys-cli db import-legacy-employees --company COMPANY_OBJECTID --input employees.json
-emsys-cli db import-legacy-employees --company COMPANY_OBJECTID --input employees.json --apply
-emsys-cli db import-legacy-user-activities --company COMPANY_OBJECTID --input activities.json
-emsys-cli db import-legacy-user-activities --company COMPANY_OBJECTID --input activities.json --apply
-```
-
-Preview is the default. Files are bounded to 16 MiB; employee extracts must be
-complete (`success`, `totalCount`, `data`) and activity arrays contain 1–1000 rows.
-JSON numeric text is preserved. Existing server validation, durable employee-ID
-mappings and idempotent activity imports remain authoritative. Employee apply
-uses the authenticated operator UID as its tenant audit user; that user must
-exist in the selected tenant. `--expected-actor-uid` can assert the expected authenticated UID; it cannot override the audit actor. There is no client-supplied `--actor-uid` override.
-Each command requires its exact trusted `emsysOperations` grant:
-`db.import-legacy-employees` or `db.import-legacy-user-activities`. Tenant roles
-alone cannot authorize imports. Deploy the matching API contract first.
-
-Administrator preparation accepts `--expected-company-id` as an alias for
-`--company` with `--resume`, preserving the migration tool's registry identity
-guard. It emits one JSON object on stdout, including `firebaseLinked:true` only
-after server-side linking succeeds. The API validates existing Firebase company
-associations before MongoDB preparation and preserves unrelated profile fields.
-Service-account credentials stay on the API server; `--service-account` is not a
-Rust CLI flag. Configure the migration caller to use this Rust executable and
-its authenticated API environment, rather than passing MongoDB/Admin SDK settings.
-Full `db migrate --company COMPANY_OBJECTID` includes loan-ID migration.
-
-## Configured migration authentication
-
-A private `.env` for direct Rust migration commands contains:
-
-```dotenv
-EMSYS_API_URL=https://YOUR_TARGET_API_HOST/v1
-EMSYS_API_TOKEN=YOUR_FIREBASE_OPERATOR_ID_TOKEN
-```
-
-Run `emsys-cli db ping`, `tenant create`, `db prepare`, `db migrate`, `db seed`,
-legacy imports and platform user commands directly. An exported token overrides
-`.env`; a configured token never falls back to a saved login, and the CLI does not
-persist it. API URLs accept HTTPS or loopback HTTP and normalize a trailing `/v1`.
-Missing credentials fail before requests. HTTP 401 reports a missing/invalid or
-expired configured token; replace that value and retry the same immutable input.
-HTTP 403 requires the exact `emsysOperations` grant. Neither error prompts login
-or changes identities. The token is redacted from configuration/client Debug.
-
-For tools, use the existing private db.toml:
-
-```toml
-[api]
-base_url = "https://YOUR_TARGET_API_HOST/v1"
-access_token = "YOUR_FIREBASE_OPERATOR_ID_TOKEN"
-```
-
-Tools resolves a nonempty exported `EMSYS_API_TOKEN` first, then
-`api.access_token`, then the configured `transfer.cli_env_file` (or automatically
-found `.env`). Its own HTTP imports and Rust subprocesses share that credential.
-The Rust CLI does not parse db.toml; tools passes those resolved settings without
-another configuration file or login step. `api.base_url` remains the subprocess
-API target. MongoDB and Firebase Admin SDK credentials stay on the API server.
+Current safety limits: legacy ObjectID loan history and legacy route/crew
+references are rejected before migration writes; they are not silently converted.
+This port is not yet a claim of complete historical Go migration parity.
+Do not use it for cutover without your manual disposable-tenant rehearsal.
+No tests or live migrations were run for this port at the user's request.
+Seed/index catalog data is embedded from the API's public source revision
+5b2feef3; future catalog changes require a reviewed snapshot update.
