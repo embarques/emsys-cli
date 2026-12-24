@@ -34,23 +34,29 @@ pub struct Cli {
     )]
     pub env_file: Option<std::path::PathBuf>,
 
+    /// Read direct migration credentials from the existing db.toml.
+    #[arg(long = "config", global = true, value_name = "PATH")]
+    pub config_file: Option<std::path::PathBuf>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Platform company provisioning (requires an operator grant).
+    /// Describe the bundled local migration protocol without accessing credentials.
+    MigrationInfo,
+    /// Local company provisioning using configured MongoDB credentials.
     Tenant {
         #[command(subcommand)]
         command: admin::TenantCommand,
     },
-    /// Platform database administration (requires an operator grant).
+    /// Local database administration using configured MongoDB credentials.
     Db {
         #[command(subcommand)]
         command: admin::DbCommand,
     },
-    /// Platform user provisioning (requires an operator grant).
+    /// Local user provisioning using MongoDB and Firebase Admin SDK credentials.
     User {
         #[command(subcommand)]
         command: admin::UserCommand,
@@ -230,6 +236,7 @@ pub enum CliPaymentMethod {
 
 pub async fn run(context: &AppContext, command: Command) -> anyhow::Result<()> {
     match command {
+        Command::MigrationInfo => Ok(()),
         Command::Tenant { command } => admin::run(context, command.operation()).await,
         Command::Db { command } => admin::run(context, command.operation()?).await,
         Command::User { command } => admin::run(context, command.operation()).await,

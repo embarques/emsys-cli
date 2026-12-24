@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Debug, Subcommand)]
 pub enum TenantCommand {
-    /// Create a company and empty database through the platform API.
+    /// Create a company and empty database using local MongoDB credentials.
     Create(TenantCreateArgs),
 }
 #[derive(Debug, Args)]
@@ -25,7 +25,10 @@ pub struct TenantCreateArgs {
 }
 #[derive(Debug, Subcommand)]
 pub enum DbCommand {
-    /// Check the API server's database connection.
+    /// Internal catalog transport used by pg2mongo; JSON request on stdin.
+    #[command(hide = true)]
+    CatalogRequest(CompanyArgs),
+    /// Check the configured MongoDB connection.
     Ping,
     /// Preview or import a complete frozen legacy employee extract.
     ImportLegacyEmployees(ImportArgs),
@@ -47,7 +50,10 @@ pub struct ImportArgs {
     /// Require the authenticated operator to match this UID; never impersonate it.
     #[arg(long)]
     pub expected_actor_uid: Option<String>,
-    /// Apply the import. Without this flag the server previews it.
+    /// Existing tenant audit user for direct imports (defaults to configured admin).
+    #[arg(long)]
+    pub actor_uid: Option<String>,
+    /// Apply the import. Without this flag the local engine previews it.
     #[arg(long)]
     pub apply: bool,
 }
@@ -77,6 +83,9 @@ pub struct PrepareArgs {
     pub admin_name: Option<String>,
     #[arg(long)]
     pub branch_id: Option<u16>,
+    /// Firebase Admin SDK JSON path override for local preparation.
+    #[arg(long)]
+    pub service_account: Option<PathBuf>,
     #[arg(long, requires = "company")]
     pub resume: bool,
     #[arg(long, alias = "expected-company-id", value_parser = company_id, requires = "resume")]
@@ -136,6 +145,7 @@ impl TenantCommand {
 impl DbCommand {
     pub fn operation(self) -> anyhow::Result<AdministrationOperation> {
         Ok(match self {
+            Self::CatalogRequest(args) => catalog_operation(args)?,
             Self::ImportLegacyEmployees(args) => import_operation(args, false)?,
             Self::ImportLegacyUserActivities(args) => import_operation(args, true)?,
             Self::Ping => AdministrationOperation::new("db/ping", None, json!({})),
@@ -154,6 +164,7 @@ impl DbCommand {
                     "name": args.name, "dbName": args.db_name, "adminUid": args.admin_uid,
                     "adminEmail": args.admin_email, "adminName": args.admin_name.unwrap_or_default(),
                     "branchId": args.branch_id.unwrap_or_default(), "resume":args.resume,
+                    "serviceAccountOverride": args.service_account,
                 }),
             ),
         })
@@ -166,10 +177,26 @@ fn import_operation(args: ImportArgs, activities: bool) -> anyhow::Result<Admini
         args.apply,
         activities,
     )?;
+    if let Some(uid) = args.actor_uid {
+        operation.body["expectedActorUid"] = json!(uid);
+    }
     if let Some(uid) = args.expected_actor_uid {
         operation.body["expectedActorUid"] = json!(uid);
     }
     Ok(operation)
+}
+fn catalog_operation(args: CompanyArgs) -> anyhow::Result<AdministrationOperation> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    std::io::stdin().take((1 << 20) + 1).read_to_end(&mut raw)?;
+    anyhow::ensure!(raw.len() <= 1 << 20, "catalog request exceeds 1 MiB");
+    let body: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|_| anyhow::anyhow!("invalid catalog request JSON"))?;
+    Ok(AdministrationOperation::new(
+        "catalog/request",
+        Some(args.company),
+        body,
+    ))
 }
 impl UserCommand {
     pub fn operation(self) -> AdministrationOperation {
@@ -415,7 +442,7 @@ mod migration_tests {
     }
 
     #[test]
-    fn import_flags_require_a_single_company_and_file_and_reject_forged_actor() {
+    fn import_flags_require_a_single_company_and_file_and_accept_explicit_audit_actor() {
         for name in ["import-legacy-employees", "import-legacy-user-activities"] {
             for company in ["all", "bad", "000000000000000000000000"] {
                 assert!(
@@ -451,9 +478,9 @@ mod migration_tests {
                     "--input",
                     "batch.json",
                     "--actor-uid",
-                    "forged"
+                    "configured-user"
                 ])
-                .is_err()
+                .is_ok()
             );
             let args = Cli::try_parse_from([
                 "emsys-cli",

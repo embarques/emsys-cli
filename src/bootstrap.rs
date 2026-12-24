@@ -23,3 +23,20 @@ pub fn build_administration_context_with_env(
         path,
     )?))
 }
+
+pub fn build_local_migration_context(
+    config: Option<&std::path::Path>,
+    env_file: Option<&std::path::Path>,
+) -> anyhow::Result<AppContext> {
+    let migration =
+        crate::infrastructure::migration_config::MigrationConfig::load(config, env_file)?;
+    Ok(AppContext::new(AppConfig {
+        api_url: String::new(),
+        firebase: crate::infrastructure::config::FirebaseConfig {
+            web_api_key: String::new(),
+            project_id: String::new(),
+        },
+        administration_token: None,
+        migration: Some(migration),
+    }))
+}

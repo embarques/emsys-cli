@@ -136,6 +136,7 @@ mod tests {
         EmsysApiClient::new(&AppConfig {
             api_url: "https://api.embarqueros.com".into(),
             administration_token: None,
+            migration: None,
             firebase: FirebaseConfig {
                 web_api_key: "firebase-key".into(),
                 project_id: "emsys-project".into(),
@@ -236,6 +237,7 @@ mod configured_auth_tests {
                 project_id: String::new(),
             },
             administration_token: None,
+            migration: None,
         };
         let result = EmsysApiClient::new(&config)
             .administration_request("db/ping", None)

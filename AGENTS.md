@@ -247,7 +247,7 @@ Rules:
 
 * Always use the configured API URL.
 * Do not add localhost/public-environment switching logic unless explicitly requested.
-* Do not connect directly to MongoDB.
+* Interactive API/TUI features must not connect directly to MongoDB. Explicit migration commands use the official Rust driver with configured operator credentials.
 * Do not move business rules from the Go API into the Rust CLI.
 * The API owns database access, authorization, audit logging, and server-side business rules.
 
@@ -416,13 +416,11 @@ Do not:
 * Reintroduce an incompatible async TUI entry flow accidentally.
 * Modify `main` or `dev` directly for feature work.
 
-## Configured migration authentication
+## Direct migration credentials
 
-Platform `tenant`, `db`, and `user` commands use `EMSYS_API_URL` and
-`EMSYS_API_TOKEN` from `.env`/exported environment. They must not require
-`auth login`, read a saved session, refresh another identity, or require Firebase
-client keys. Tools reads `api.access_token` from private db.toml and passes it via
-EMSYS_API_TOKEN; never accept tokens on command arguments or print/persist them.
-Normal interactive login/TUI behavior remains unchanged. The API still verifies
-Firebase authentication, exact operator grants, tenant selection and audit actor.
-Missing/expired configured tokens fail clearly; no fallback to a saved session.
+The user explicitly authorized Rust-only MongoDB/Firebase administration.
+Migration commands read existing db.toml/.env credentials; never require an
+EMSYS API URL/token, saved login or Go helper/compiler. Preserve single-company
+registry/target checks, transaction and audit boundaries, immutable history and
+profile/company linking guards. Keep `make install-cli` native Rust and default
+to /usr/local/bin. Interactive API/TUI behavior remains unchanged.

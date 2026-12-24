@@ -12,6 +12,7 @@ pub struct AppConfig {
     pub api_url: String,
     pub firebase: FirebaseConfig,
     pub administration_token: Option<ApiToken>,
+    pub migration: Option<crate::infrastructure::migration_config::MigrationConfig>,
 }
 
 /// Configured bearer credentials are kept in memory and never included in Debug.
@@ -119,6 +120,7 @@ impl AppConfig {
                 project_id: String::new(),
             },
             administration_token: Some(ApiToken(token.to_string())),
+            migration: None,
         })
     }
 
@@ -130,6 +132,7 @@ impl AppConfig {
         let config = Self {
             api_url,
             administration_token: None,
+            migration: None,
             firebase: FirebaseConfig {
                 web_api_key: firebase_web_api_key,
                 project_id: firebase_project_id,
