@@ -1,5 +1,6 @@
 use clap::{Args, Subcommand};
 use serde_json::json;
+use std::path::PathBuf;
 
 use crate::{
     application::administration::{AdministrationOperation, AdministrationService},
@@ -26,12 +27,29 @@ pub struct TenantCreateArgs {
 pub enum DbCommand {
     /// Check the API server's database connection.
     Ping,
+    /// Preview or import a complete frozen legacy employee extract.
+    ImportLegacyEmployees(ImportArgs),
+    /// Preview or import a frozen batch of 1 to 1000 legacy user activities.
+    ImportLegacyUserActivities(ImportArgs),
     /// Run migrations for exactly one company.
     Migrate(CompanyArgs),
     /// Seed one company's application catalogs and permissions.
     Seed(SeedArgs),
     /// Prepare a fresh company, first administrator, branch and employee link.
     Prepare(PrepareArgs),
+}
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    #[arg(long, value_parser = company_id)]
+    pub company: String,
+    #[arg(long)]
+    pub input: PathBuf,
+    /// Require the authenticated operator to match this UID; never impersonate it.
+    #[arg(long)]
+    pub expected_actor_uid: Option<String>,
+    /// Apply the import. Without this flag the server previews it.
+    #[arg(long)]
+    pub apply: bool,
 }
 #[derive(Debug, Args)]
 pub struct CompanyArgs {
@@ -61,7 +79,7 @@ pub struct PrepareArgs {
     pub branch_id: Option<u16>,
     #[arg(long, requires = "company")]
     pub resume: bool,
-    #[arg(long, value_parser = company_id, requires = "resume")]
+    #[arg(long, alias = "expected-company-id", value_parser = company_id, requires = "resume")]
     pub company: Option<String>,
 }
 #[derive(Debug, Subcommand)]
@@ -92,7 +110,10 @@ pub struct UserSyncArgs {
     pub uid: String,
 }
 fn company_id(value: &str) -> Result<String, String> {
-    if value.len() == 24 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if value.len() == 24
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && value.bytes().any(|byte| byte != b'0')
+    {
         Ok(value.to_ascii_lowercase())
     } else {
         Err("supply one company ObjectID (24 hexadecimal characters); 'all' is not allowed".into())
@@ -113,8 +134,10 @@ impl TenantCommand {
     }
 }
 impl DbCommand {
-    pub fn operation(self) -> AdministrationOperation {
-        match self {
+    pub fn operation(self) -> anyhow::Result<AdministrationOperation> {
+        Ok(match self {
+            Self::ImportLegacyEmployees(args) => import_operation(args, false)?,
+            Self::ImportLegacyUserActivities(args) => import_operation(args, true)?,
             Self::Ping => AdministrationOperation::new("db/ping", None, json!({})),
             Self::Migrate(args) => {
                 AdministrationOperation::new("db/migrate", Some(args.company), json!({}))
@@ -133,8 +156,20 @@ impl DbCommand {
                     "branchId": args.branch_id.unwrap_or_default(), "resume":args.resume,
                 }),
             ),
-        }
+        })
     }
+}
+fn import_operation(args: ImportArgs, activities: bool) -> anyhow::Result<AdministrationOperation> {
+    let mut operation = crate::application::administration::legacy_import_operation(
+        args.company,
+        &args.input,
+        args.apply,
+        activities,
+    )?;
+    if let Some(uid) = args.expected_actor_uid {
+        operation.body["expectedActorUid"] = json!(uid);
+    }
+    Ok(operation)
 }
 impl UserCommand {
     pub fn operation(self) -> AdministrationOperation {
@@ -155,9 +190,24 @@ impl UserCommand {
     }
 }
 pub async fn run(context: &AppContext, operation: AdministrationOperation) -> anyhow::Result<()> {
-    let result = AdministrationService::new(&context.config)
+    let importing = operation.path.starts_with("db/import-legacy-");
+    let result = match AdministrationService::new(&context.config)
         .execute(operation)
-        .await?;
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            if importing
+                && let Some(failure) = error
+                    .downcast_ref::<crate::infrastructure::administration::AdministrationFailure>(
+                )
+                && failure.data.is_object()
+            {
+                println!("{}", serde_json::to_string(&failure.data)?);
+            }
+            return Err(error);
+        }
+    };
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
@@ -181,7 +231,7 @@ mod tests {
         let Some(Command::Db { command }) = args.command else {
             panic!("db command expected")
         };
-        let operation = command.operation();
+        let operation = command.operation().expect("valid operation");
         assert_eq!(operation.path, "db/migrate");
         assert_eq!(
             operation.company.as_deref(),
@@ -318,8 +368,111 @@ mod tests {
         let Some(Command::Db { command }) = parsed.command else {
             panic!("db command expected")
         };
-        let operation = command.operation();
+        let operation = command.operation().expect("valid operation");
         assert!(operation.company.is_some());
         assert_eq!(operation.body["resume"], true);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn prepare_accepts_migration_registry_guard_without_putting_company_in_body() {
+        let parsed = Cli::try_parse_from([
+            "emsys-cli",
+            "db",
+            "prepare",
+            "--name",
+            "Fixture",
+            "--db-name",
+            "fixturedb",
+            "--admin-uid",
+            "admin",
+            "--admin-email",
+            "admin@example.test",
+            "--branch-id",
+            "7",
+            "--resume",
+            "--expected-company-id",
+            "0123456789abcdef01234567",
+        ])
+        .expect("migration command");
+        let Some(Command::Db { command }) = parsed.command else {
+            panic!("db expected")
+        };
+        let operation = command.operation().expect("valid prepare");
+        assert_eq!(
+            operation.company.as_deref(),
+            Some("0123456789abcdef01234567")
+        );
+        assert_eq!(operation.body["branchId"], 7);
+        assert_eq!(operation.body["resume"], true);
+        assert!(operation.body.get("companyId").is_none());
+    }
+
+    #[test]
+    fn import_flags_require_a_single_company_and_file_and_reject_forged_actor() {
+        for name in ["import-legacy-employees", "import-legacy-user-activities"] {
+            for company in ["all", "bad", "000000000000000000000000"] {
+                assert!(
+                    Cli::try_parse_from([
+                        "emsys-cli",
+                        "db",
+                        name,
+                        "--company",
+                        company,
+                        "--input",
+                        "batch.json"
+                    ])
+                    .is_err()
+                );
+            }
+            assert!(
+                Cli::try_parse_from([
+                    "emsys-cli",
+                    "db",
+                    name,
+                    "--company",
+                    "0123456789abcdef01234567"
+                ])
+                .is_err()
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "emsys-cli",
+                    "db",
+                    name,
+                    "--company",
+                    "0123456789abcdef01234567",
+                    "--input",
+                    "batch.json",
+                    "--actor-uid",
+                    "forged"
+                ])
+                .is_err()
+            );
+            let args = Cli::try_parse_from([
+                "emsys-cli",
+                "db",
+                name,
+                "--company",
+                "0123456789abcdef01234567",
+                "--input",
+                "batch.json",
+            ])
+            .expect("preview");
+            let Some(Command::Db { command }) = args.command else {
+                panic!("db expected")
+            };
+            match command {
+                DbCommand::ImportLegacyEmployees(args)
+                | DbCommand::ImportLegacyUserActivities(args) => assert!(!args.apply),
+                _ => panic!("import expected"),
+            }
+        }
     }
 }

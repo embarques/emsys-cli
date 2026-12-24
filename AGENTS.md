@@ -203,7 +203,7 @@ EMSYS API
 Security rules:
 
 * Passwords are never stored.
-* ID tokens are memory-only.
+* The CLI never persists ID tokens. For explicitly configured migration operations, read the operator-owned private `.env`/`EMSYS_API_TOKEN` without copying it to session storage.
 * Refresh tokens are stored using the OS credential store.
 * Never commit Firebase secrets.
 * Never log ID tokens, refresh tokens, passwords, or credential-store contents.
@@ -257,7 +257,7 @@ Base API path is `/v1`.
 
 # Configuration
 
-Current required variables:
+Normal interactive login/TUI required variables:
 
 ```text
 EMSYS_API_URL
@@ -405,7 +405,7 @@ Do not:
 
 * Connect the Rust CLI directly to MongoDB.
 * Store passwords.
-* Store ID tokens persistently.
+* Persist ID tokens into CLI session files; configured migration tokens remain operator-managed inputs.
 * Print or log tokens.
 * Commit `.env` files or Firebase secrets.
 * Put network calls inside TUI render functions.
@@ -415,3 +415,14 @@ Do not:
 * Rename the executable from `emsys-cli`.
 * Reintroduce an incompatible async TUI entry flow accidentally.
 * Modify `main` or `dev` directly for feature work.
+
+## Configured migration authentication
+
+Platform `tenant`, `db`, and `user` commands use `EMSYS_API_URL` and
+`EMSYS_API_TOKEN` from `.env`/exported environment. They must not require
+`auth login`, read a saved session, refresh another identity, or require Firebase
+client keys. Tools reads `api.access_token` from private db.toml and passes it via
+EMSYS_API_TOKEN; never accept tokens on command arguments or print/persist them.
+Normal interactive login/TUI behavior remains unchanged. The API still verifies
+Firebase authentication, exact operator grants, tenant selection and audit actor.
+Missing/expired configured tokens fail clearly; no fallback to a saved session.

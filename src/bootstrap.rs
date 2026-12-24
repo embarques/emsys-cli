@@ -15,3 +15,11 @@ pub fn build_context_with_env(path: Option<&std::path::Path>) -> anyhow::Result<
     let config = AppConfig::from_env_file(path)?;
     Ok(AppContext::new(config))
 }
+
+pub fn build_administration_context_with_env(
+    path: Option<&std::path::Path>,
+) -> anyhow::Result<AppContext> {
+    Ok(AppContext::new(AppConfig::administration_from_env_file(
+        path,
+    )?))
+}

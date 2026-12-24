@@ -2,6 +2,13 @@ use crate::infrastructure::{api::EmsysApiClient, config::AppConfig};
 use serde::Deserialize;
 use serde_json::Value;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct AdministrationFailure {
+    message: String,
+    pub data: Value,
+}
+
 pub struct AdministrationClient {
     api: EmsysApiClient,
 }
@@ -32,6 +39,16 @@ impl AdministrationClient {
             .send()
             .await?;
         let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            anyhow::bail!(
+                "Administration authentication failed (HTTP 401): replace api.access_token in db.toml or EMSYS_API_TOKEN with a valid Firebase operator token; no saved login session is used"
+            );
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            anyhow::bail!(
+                "Administration not authorized (HTTP 403): the configured Firebase token needs the exact emsysOperations grant for this command"
+            );
+        }
         // Do not echo untrusted proxy responses, request headers or credential material.
         let envelope: AdministrationResponse = response.json().await
             .map_err(|_| anyhow::anyhow!("Administration API returned HTTP {} without a valid response; verify the matching API version is deployed", status.as_u16()))?;
@@ -53,12 +70,16 @@ fn administration_result(
             .filter(|id| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
             .map(|id| format!(" (company: {id})"))
             .unwrap_or_default();
-        anyhow::bail!(
-            "Administration failed (HTTP {}): {}{}",
-            status.as_u16(),
-            envelope.message,
-            recovery
-        );
+        return Err(AdministrationFailure {
+            message: format!(
+                "Administration failed (HTTP {}): {}{}",
+                status.as_u16(),
+                envelope.message,
+                recovery
+            ),
+            data: envelope.data,
+        }
+        .into());
     }
     Ok(envelope.data)
 }
