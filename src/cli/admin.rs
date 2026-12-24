@@ -36,6 +36,8 @@ pub enum DbCommand {
     ImportLegacyUserActivities(ImportArgs),
     /// Run migrations for exactly one company.
     Migrate(CompanyArgs),
+    /// Preview legacy loan-ID conversion; --apply commits it atomically.
+    MigrateLoanIds(LoanIdArgs),
     /// Seed one company's application catalogs and permissions.
     Seed(SeedArgs),
     /// Prepare a fresh company, first administrator, branch and employee link.
@@ -64,6 +66,13 @@ pub struct ImportArgs {
 pub struct CompanyArgs {
     #[arg(long, value_parser = company_id)]
     pub company: String,
+}
+#[derive(Debug, Args)]
+pub struct LoanIdArgs {
+    #[arg(long, value_parser = company_id)]
+    pub company: String,
+    #[arg(long)]
+    pub apply: bool,
 }
 #[derive(Debug, Args)]
 pub struct SeedArgs {
@@ -155,6 +164,11 @@ impl DbCommand {
             Self::Migrate(args) => {
                 AdministrationOperation::new("db/migrate", Some(args.company), json!({}))
             }
+            Self::MigrateLoanIds(args) => AdministrationOperation::new(
+                "db/migrate-loan-ids",
+                Some(args.company),
+                json!({"apply":args.apply}),
+            ),
             Self::Seed(args) => AdministrationOperation::new(
                 "db/seed",
                 Some(args.company),

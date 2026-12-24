@@ -300,6 +300,13 @@ impl NativeMigration {
                 self.migrate(&db, &tenant).await?;
                 Ok(json!({"company":id,"migrated":true}))
             }
+            "db/migrate-loan-ids" => {
+                let mut result = self
+                    .migrate_loan_ids(&db, body["apply"].as_bool().unwrap_or(false))
+                    .await?;
+                result["companyId"] = json!(id);
+                Ok(result)
+            }
             "db/seed" => {
                 self.seed(
                     &db,
