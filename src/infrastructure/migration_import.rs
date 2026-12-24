@@ -9,7 +9,10 @@ use mongodb::{
     bson::{Bson, DateTime, Document, doc},
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+};
 fn date(value: &str) -> Result<DateTime> {
     if let Ok(value) = chrono::DateTime::parse_from_rfc3339(value) {
         return Ok(DateTime::from_millis(value.timestamp_millis()));
@@ -24,6 +27,23 @@ fn date(value: &str) -> Result<DateTime> {
             .timestamp_millis(),
     ))
 }
+fn migration_progress(
+    body: &Value,
+    resource: &str,
+    phase: &str,
+    current: usize,
+    total: usize,
+) -> Result<()> {
+    if body["reportProgress"].as_bool().unwrap_or(false) {
+        writeln!(
+            std::io::stderr().lock(),
+            "EMSYS_PROGRESS {resource} {phase} {current} {total}"
+        )
+        .context("could not write employee progress")?;
+    }
+    Ok(())
+}
+
 type EmployeeCatalog = HashMap<String, (String, bool)>;
 
 fn employee_catalog_label(catalog: &mut EmployeeCatalog, value: &str) -> Result<String> {
@@ -151,7 +171,8 @@ impl NativeMigration {
         let mut departments = self.employee_catalog(db, "employee_departments").await?;
         let mut seen = HashSet::new();
         let mut work = Vec::new();
-        for row in rows {
+        migration_progress(body, "employees", "validation", 0, rows.len())?;
+        for (index, row) in rows.iter().enumerate() {
             let id = row["id"]
                 .as_i64()
                 .filter(|v| *v > 0)
@@ -174,6 +195,7 @@ impl NativeMigration {
                     "employee mapping refers to missing target"
                 );
                 work.push((id, key, None, Some(employee)));
+                migration_progress(body, "employees", "validation", index + 1, rows.len())?;
                 continue;
             }
             let name = row["name"].as_str().unwrap_or_default().trim();
@@ -222,9 +244,13 @@ impl NativeMigration {
                 employee.insert("phones",vec![doc!{"type":"other","number":if phone.trim().starts_with('+'){format!("+{clean}")}else{clean},"isPrimary":true}]);
             }
             work.push((id, key, Some(employee), None));
+            migration_progress(body, "employees", "validation", index + 1, rows.len())?;
         }
         let mut report = json!({"companyId":company,"sourceSystem":"tenares","rows":[]});
-        for (legacy, key, employee, existing) in work {
+        if apply {
+            migration_progress(body, "employees", "import", 0, rows.len())?;
+        }
+        for (index, (legacy, key, employee, existing)) in work.into_iter().enumerate() {
             let result: Result<Value> = if let Some(existing) = existing {
                 Ok(
                     json!({"legacyEmployeeId":legacy,"emsysEmployeeId":existing,"status":"existing"}),
@@ -244,10 +270,15 @@ impl NativeMigration {
     }).await
             };
             match result {
-                Ok(value) => report["rows"]
-                    .as_array_mut()
-                    .context("report invalid")?
-                    .push(value),
+                Ok(value) => {
+                    report["rows"]
+                        .as_array_mut()
+                        .context("report invalid")?
+                        .push(value);
+                    if apply {
+                        migration_progress(body, "employees", "import", index + 1, rows.len())?;
+                    }
+                }
                 Err(error) => {
                     return Err(AdministrationFailure {
                         message: error.to_string(),
@@ -276,7 +307,8 @@ impl NativeMigration {
         let mut previous = 0;
         let mut logs = Vec::new();
         let (mut missing_description, mut missing_entity, mut unresolved) = (0, 0, 0);
-        for row in rows {
+        migration_progress(body, "activities", "validation", 0, rows.len())?;
+        for (index, row) in rows.iter().enumerate() {
             let id = row["id"].as_i64().context("activity ID required")?;
             ensure!(
                 id > previous,
@@ -389,6 +421,7 @@ impl NativeMigration {
                 log.insert("quantity", Bson::try_from(value)?);
             }
             logs.push((id, log));
+            migration_progress(body, "activities", "validation", index + 1, rows.len())?;
         }
         let col = db.collection::<Document>("activity_log");
         let ids = logs.iter().map(|(id, _)| *id).collect::<Vec<_>>();
@@ -411,7 +444,8 @@ impl NativeMigration {
             )
             .await?;
             existing = 0;
-            for (id, log) in logs {
+            migration_progress(body, "activities", "import", 0, rows.len())?;
+            for (index, (id, log)) in logs.into_iter().enumerate() {
                 let result = col
                     .update_one(doc! {"legacyActivityId":id}, doc! {"$setOnInsert":log})
                     .upsert(true)
@@ -421,6 +455,7 @@ impl NativeMigration {
                 } else {
                     existing += 1
                 }
+                migration_progress(body, "activities", "import", index + 1, rows.len())?;
             }
         }
         Ok(

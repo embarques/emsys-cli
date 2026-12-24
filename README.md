@@ -98,3 +98,7 @@ Do not use it for cutover without your manual disposable-tenant rehearsal.
 No tests or live migrations were run for this port at the user's request.
 Seed/index catalog data is embedded from the API's public source revision
 5b2feef3; future catalog changes require a reviewed snapshot update.
+
+Migration imports accept `--progress` to emit live `EMSYS_PROGRESS` record counts
+on stderr. Validation and committed import counts are separate; stdout remains
+the final JSON report. `pg2mongo` uses this for its employee progress bars.

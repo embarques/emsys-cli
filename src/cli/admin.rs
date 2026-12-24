@@ -56,6 +56,9 @@ pub struct ImportArgs {
     /// Apply the import. Without this flag the local engine previews it.
     #[arg(long)]
     pub apply: bool,
+    /// Emit migration record counts on stderr while keeping stdout JSON-only.
+    #[arg(long)]
+    pub progress: bool,
 }
 #[derive(Debug, Args)]
 pub struct CompanyArgs {
@@ -177,6 +180,7 @@ fn import_operation(args: ImportArgs, activities: bool) -> anyhow::Result<Admini
         args.apply,
         activities,
     )?;
+    operation.body["reportProgress"] = json!(args.progress);
     if let Some(uid) = args.actor_uid {
         operation.body["expectedActorUid"] = json!(uid);
     }
