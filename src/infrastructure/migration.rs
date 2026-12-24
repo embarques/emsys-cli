@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use mongodb::{
     Client, ClientSession, Database,
     bson::{Bson, DateTime, Document, doc, oid::ObjectId},
-    options::{ClientOptions, Credential, ReturnDocument},
+    options::{ClientOptions, ReturnDocument},
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, ops::AsyncFnMut, time::Duration};
@@ -73,24 +73,63 @@ pub(crate) fn sequence() -> Document {
 
 impl NativeMigration {
     pub async fn connect(config: MigrationConnection) -> Result<Self> {
-        let mut options = ClientOptions::parse(&config.uri)
-            .await
-            .map_err(|_| anyhow::anyhow!("invalid MongoDB connection settings"))?;
+        // SCRAM options are validated during parsing, so separate credentials
+        // must be present in the URI before asking the driver to parse it.
+        let (scheme, remainder) = config
+            .uri
+            .split_once("://")
+            .context("MongoDB URI must include its scheme")?;
+        let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
+        let uri = if !config.username.is_empty() && !authority.contains('@') {
+            let encode = |value: &str| -> String {
+                value
+                    .bytes()
+                    .map(|byte| {
+                        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                            char::from(byte).to_string()
+                        } else {
+                            format!("%{byte:02X}")
+                        }
+                    })
+                    .collect()
+            };
+            format!(
+                "{scheme}://{}:{}@{remainder}",
+                encode(&config.username),
+                encode(&config.password)
+            )
+        } else {
+            config.uri.clone()
+        };
+        // Match pg2mongo's URI sanitizer: Studio 3T metadata is not a
+        // MongoDB driver option. Preserve every actual connection option.
+        let uri = if let Some((base, query)) = uri.split_once('?') {
+            let query = query
+                .split('&')
+                .filter(|pair| {
+                    let key = pair.split('=').next().unwrap_or_default();
+                    !key.to_ascii_lowercase().starts_with("3t.")
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            if query.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}?{query}")
+            }
+        } else {
+            uri
+        };
+        let mut options = ClientOptions::parse(&uri).await.map_err(|_| {
+            anyhow::anyhow!("invalid MongoDB connection settings (check URI options and DNS)")
+        })?;
         options.connect_timeout = Some(Duration::from_secs(10));
         options.server_selection_timeout = Some(Duration::from_secs(10));
         options.max_pool_size = Some(10);
-        if !config.username.is_empty() {
-            options.credential = Some(
-                Credential::builder()
-                    .username(config.username.clone())
-                    .password(config.password.clone())
-                    .source(if config.auth_source.is_empty() {
-                        "admin".into()
-                    } else {
-                        config.auth_source.clone()
-                    })
-                    .build(),
-            );
+        if let Some(credential) = options.credential.as_mut() {
+            if !config.auth_source.is_empty() {
+                credential.source = Some(config.auth_source.clone());
+            }
         }
         if !config.replica_set.is_empty() {
             options.repl_set_name = Some(config.replica_set.clone());

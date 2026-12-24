@@ -22,6 +22,10 @@ impl NativeMigration {
                 );
             }
             let raw = &entry["options"];
+            if collection == "complaints" && raw["name"] == "idx_complaints_number" {
+                self.complaint_number_index(db).await?;
+                continue;
+            }
             let mut options = IndexOptions::default();
             options.name = raw["name"].as_str().map(str::to_string);
             options.unique = raw["unique"].as_bool();
@@ -37,6 +41,80 @@ impl NativeMigration {
                 options.collation = Some(mongodb::bson::from_document(bson_doc(&value)?)?);
             }
             db.collection::<Document>(collection).create_index(IndexModel::builder().keys(keys).options(options).build()).await.with_context(||format!("index migration for {collection} failed; reconcile existing index options before retrying"))?;
+        }
+        Ok(())
+    }
+    // Preserve the API's upgrade order: establish sparse uniqueness before
+    // retiring the historical full unique index, with no uniqueness gap.
+    async fn complaint_number_index(&self, db: &Database) -> Result<()> {
+        const LEGACY: &str = "idx_complaints_number";
+        const REPLACEMENT: &str = "idx_complaints_legacy_number_sparse";
+        let collection = db.collection::<Document>("complaints");
+        let command_code = |error: &mongodb::error::Error, code| matches!(error.kind.as_ref(), mongodb::error::ErrorKind::Command(command) if command.code == code);
+        let mut legacy_sparse = None;
+        let mut replacement_present = false;
+        match collection.list_indexes().await {
+            Ok(mut cursor) => {
+                while let Some(index) = cursor.try_next().await? {
+                    let options = index
+                        .options
+                        .as_ref()
+                        .context("complaint index options missing")?;
+                    let name = options.name.as_deref().unwrap_or_default();
+                    if name != LEGACY && name != REPLACEMENT {
+                        continue;
+                    }
+                    ensure!(
+                        index.keys.len() == 1
+                            && number(index.keys.get("complaintNumber")) == Some(1)
+                            && options.unique == Some(true)
+                            && options
+                                .partial_filter_expression
+                                .as_ref()
+                                .is_none_or(Document::is_empty)
+                            && options.collation.is_none()
+                            && options.expire_after.is_none()
+                            && options.hidden != Some(true),
+                        "complaint number index {name} has incompatible options"
+                    );
+                    let sparse = options.sparse == Some(true);
+                    if name == LEGACY {
+                        legacy_sparse = Some(sparse);
+                    } else {
+                        ensure!(sparse, "complaint number replacement index must be sparse");
+                        replacement_present = true;
+                    }
+                }
+            }
+            Err(error) if command_code(&error, 26) => {}
+            Err(error) => return Err(error).context("list complaint number indexes"),
+        }
+        if legacy_sparse == Some(true) {
+            return Ok(());
+        }
+        if !replacement_present {
+            collection
+                .create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"complaintNumber": 1})
+                        .options(
+                            IndexOptions::builder()
+                                .name(REPLACEMENT.to_string())
+                                .unique(true)
+                                .sparse(true)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .await
+                .context("create sparse complaint number index")?;
+        }
+        if legacy_sparse == Some(false) {
+            if let Err(error) = collection.drop_index(LEGACY).await {
+                if !command_code(&error, 27) {
+                    return Err(error).context("retire non-sparse complaint number index");
+                }
+            }
         }
         Ok(())
     }
