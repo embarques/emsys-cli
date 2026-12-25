@@ -109,12 +109,11 @@ impl NativeMigration {
                 .await
                 .context("create sparse complaint number index")?;
         }
-        if legacy_sparse == Some(false) {
-            if let Err(error) = collection.drop_index(LEGACY).await {
-                if !command_code(&error, 27) {
-                    return Err(error).context("retire non-sparse complaint number index");
-                }
-            }
+        if legacy_sparse == Some(false)
+            && let Err(error) = collection.drop_index(LEGACY).await
+            && !command_code(&error, 27)
+        {
+            return Err(error).context("retire non-sparse complaint number index");
         }
         Ok(())
     }
@@ -161,17 +160,16 @@ impl NativeMigration {
                 }
                 .context("seed identity missing")?;
                 let field = if key == "reports" { "key" } else { "_id" };
-                if key == "accounts" {
-                    if let Some(existing) = db
+                if key == "accounts"
+                    && let Some(existing) = db
                         .collection::<Document>(collection)
                         .find_one(doc! {field:id.clone()})
                         .await?
-                    {
-                        ensure!(
-                            string(&existing, "name") == string(&item, "name"),
-                            "system account identity collision; reconcile before seeding"
-                        );
-                    }
+                {
+                    ensure!(
+                        string(&existing, "name") == string(&item, "name"),
+                        "system account identity collision; reconcile before seeding"
+                    );
                 }
                 if key == "roles" && number(item.get("_id")) == Some(1) {
                     let mut cursor = db

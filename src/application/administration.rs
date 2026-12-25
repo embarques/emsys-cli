@@ -119,8 +119,16 @@ mod migration_tests {
         std::fs::remove_file(path).expect("cleanup");
         assert_eq!(operation.path, "db/import-legacy-user-activities");
         assert_eq!(
-            operation.body["activityBatch"].to_string(),
-            r#"[{"amount":123456789012345.12345678,"id":9007199254740993}]"#
+            operation.body["activityBatch"],
+            serde_json::from_slice::<Value>(raw).expect("source JSON")
+        );
+        assert_eq!(
+            operation.body["activityBatch"][0]["id"].as_u64(),
+            Some(9_007_199_254_740_993)
+        );
+        assert_eq!(
+            operation.body["activityBatch"][0]["amount"].to_string(),
+            "123456789012345.12345678"
         );
         assert_eq!(operation.body["apply"], true);
         assert!(operation.body.get("actorUid").is_none());

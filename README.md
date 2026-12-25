@@ -84,6 +84,13 @@ MONGO_AUTH_SOURCE/MONGO_REPLICA_SET, and FIREBASE_SERVICE_ACCOUNT_JSON.
 No EMSYS API URL, bearer token, emsysOperations claim or auth login is used.
 Firebase uses the authorized local service-account file and IAM permissions.
 
+`migration-info` advertises `activitySourceVersion: 1`. Updated tools requires
+this capability before migration writes, so reinstall with `make install-cli`
+after updating this repository. Activity imports resolve the exported numeric
+creator ID through tenant users in bounded batches, preserve source metadata and
+decimal text for exact readback, and retain anonymous events without inventing
+an actor. Legacy events without document IDs remain unlinked history.
+
 Migration commands use the official Rust MongoDB driver and standard service-account
 JWT/OAuth authentication directly with Google. Credentials are redacted and never
 sent on argv. Existing interactive login/TUI API behavior remains separate.
@@ -105,7 +112,9 @@ apply rebuilds them from its own transaction snapshot, so keep the target frozen
 Legacy route/crew references remain rejected before general migration writes.
 This port is not yet a claim of complete historical Go migration parity.
 Do not use it for cutover without your manual disposable-tenant rehearsal.
-No tests or live migrations were run for this port at the user's request.
+The migration workflow is exercised with unit, BSON compatibility, and disposable
+local transaction/import tests; these do not replace final source reconciliation
+and Portal login verification for your tenant.
 Seed/index catalog data is embedded from the API's public source revision
 5b2feef3; future catalog changes require a reviewed snapshot update.
 

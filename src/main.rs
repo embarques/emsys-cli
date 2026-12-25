@@ -9,7 +9,7 @@ async fn main() -> anyhow::Result<()> {
     if matches!(args.command, Some(cli::Command::MigrationInfo)) {
         println!(
             "{}",
-            serde_json::json!({"protocolVersion":1,"transport":"mongodb","requiresApi":false})
+            serde_json::json!({"protocolVersion":1,"transport":"mongodb","requiresApi":false,"activitySourceVersion":1})
         );
         return Ok(());
     }
