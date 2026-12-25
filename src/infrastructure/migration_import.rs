@@ -608,10 +608,10 @@ mod activity_migration_tests {
 
     #[test]
     fn creator_id_resolves_current_users_without_obsolete_username() {
-        let expected = doc! {"_id":71,"name":"Operator"};
-        let actors = HashMap::from([(71, expected.clone())]);
+        let expected = doc! {"_id":7,"name":"Operator"};
+        let actors = HashMap::from([(7, expected.clone())]);
         let (actor, unresolved) = activity_actor(
-            &json!({"created_by_id":71,"source_username":"legacy-login"}),
+            &json!({"created_by_id":7,"source_username":"legacy-login"}),
             &actors,
         )
         .unwrap();
@@ -623,7 +623,7 @@ mod activity_migration_tests {
     fn missing_creator_id_is_not_rebound_to_another_users_name() {
         let actors = HashMap::from([(2, doc! {"_id":2,"name":"Operator"})]);
         let (actor, unresolved) =
-            activity_actor(&json!({"created_by_id":71,"user":"Operator"}), &actors).unwrap();
+            activity_actor(&json!({"created_by_id":7,"user":"Operator"}), &actors).unwrap();
         assert!(unresolved);
         assert!(!actor.contains_key("_id"));
     }
@@ -646,14 +646,14 @@ mod activity_migration_tests {
 
     #[test]
     fn source_metadata_matches_the_verifier_and_preserves_decimal_text() {
-        let row = json!({"id":9,"created_by_id":71,"description":"raw","description_for_user":"shown",
+        let row = json!({"id":9,"created_by_id":7,"description":"raw","description_for_user":"shown",
             "amount":"123456789.123450","origin":"Invoice","time_created":"2026-11-01T00:00:00+00:00",
             "user":"","created_by":"","source_username":"joined-only"});
         assert_eq!(
             activity_source(&row).unwrap(),
             doc! {"description":"raw","descriptionForUser":"shown",
             "amount":"123456789.123450","origin":"Invoice","timeCreated":"2026-11-01T00:00:00+00:00",
-            "user":"","createdBy":"","createdById":71_i64}
+            "user":"","createdBy":"","createdById":7_i64}
         );
         assert!(activity_creator(&json!({"created_by_id":-1})).is_err());
     }
