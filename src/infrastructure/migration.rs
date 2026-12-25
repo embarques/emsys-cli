@@ -126,10 +126,10 @@ impl NativeMigration {
         options.connect_timeout = Some(Duration::from_secs(10));
         options.server_selection_timeout = Some(Duration::from_secs(10));
         options.max_pool_size = Some(10);
-        if let Some(credential) = options.credential.as_mut() {
-            if !config.auth_source.is_empty() {
-                credential.source = Some(config.auth_source.clone());
-            }
+        if let Some(credential) = options.credential.as_mut()
+            && !config.auth_source.is_empty()
+        {
+            credential.source = Some(config.auth_source.clone());
         }
         if !config.replica_set.is_empty() {
             options.repl_set_name = Some(config.replica_set.clone());
@@ -275,11 +275,11 @@ impl NativeMigration {
         db: &Database,
         session: &mut ClientSession,
         actor: &Document,
-        collection: &str,
-        id: Bson,
+        subject: (&str, Bson),
         action: &str,
         message: &str,
     ) -> Result<()> {
+        let (collection, id) = subject;
         db.collection::<Document>("activity_log").insert_one(doc!{"action":action,"collection":collection,"documentId":id,"description":message,"createdAt":DateTime::now(),"userId":string(actor,"uid"),"user":actor.clone()}).session(session).await?;
         Ok(())
     }
@@ -629,8 +629,7 @@ impl NativeMigration {
             db,
             session,
             &actor,
-            "users",
-            Bson::Int32(id as i32),
+            ("users", Bson::Int32(id as i32)),
             "CREATE",
             "Prepared initial tenant administrator and linked employee",
         )

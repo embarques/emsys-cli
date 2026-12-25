@@ -1,6 +1,6 @@
 use super::{
     administration::AdministrationFailure,
-    migration::{NativeMigration, bson_doc, json_value, number, snapshot, string},
+    migration::{NativeMigration, json_value, number, snapshot, string},
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
@@ -26,6 +26,66 @@ fn date(value: &str) -> Result<DateTime> {
             .and_utc()
             .timestamp_millis(),
     ))
+}
+
+fn activity_creator(row: &Value) -> Result<i64> {
+    if row["created_by_id"].is_null() {
+        return Ok(0);
+    }
+    row["created_by_id"]
+        .as_i64()
+        .filter(|id| *id >= 0)
+        .context("activity created_by_id must be a nonnegative integer")
+}
+
+fn activity_actor_name(row: &Value) -> &str {
+    ["user", "created_by", "source_username"]
+        .into_iter()
+        .filter_map(|key| row[key].as_str())
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+}
+
+fn activity_source(row: &Value) -> Result<Document> {
+    let text = |key: &str| -> Result<&str> {
+        if row[key].is_null() {
+            Ok("")
+        } else {
+            row[key]
+                .as_str()
+                .context("activity source text must be a string")
+        }
+    };
+    let amount = match &row["amount"] {
+        Value::Null => String::new(),
+        Value::String(value) => value.clone(),
+        Value::Number(value) => value.to_string(),
+        _ => bail!("activity source amount must be numeric or text"),
+    };
+    Ok(doc! {
+        "description":text("description")?, "descriptionForUser":text("description_for_user")?,
+        "origin":text("origin")?, "amount":amount, "timeCreated":text("time_created")?,
+        "user":text("user")?, "createdBy":text("created_by")?, "createdById":activity_creator(row)?
+    })
+}
+
+fn activity_actor(row: &Value, actors: &HashMap<i64, Document>) -> Result<(Document, bool)> {
+    let creator = activity_creator(row)?;
+    let name = activity_actor_name(row);
+    let historical = || doc! {"name":name,"userName":name};
+    if creator > 0 {
+        return Ok(match actors.get(&creator) {
+            Some(actor) => (actor.clone(), false),
+            None => (historical(), true),
+        });
+    }
+    if name.is_empty() {
+        // Source-owned/system events have no actor ID to resolve or invent.
+        return Ok((historical(), false));
+    }
+    // Display names are not identities; preserve named, unlinked history for review.
+    Ok((historical(), true))
 }
 fn migration_progress(
     body: &Value,
@@ -141,8 +201,7 @@ impl NativeMigration {
             db,
             session,
             actor,
-            collection,
-            Bson::Int32(id as i32),
+            (collection, Bson::Int32(id as i32)),
             "CREATE",
             "Preserved legacy employee catalog label",
         )
@@ -266,7 +325,7 @@ impl NativeMigration {
          self.ensure_employee_catalog(db,collection,item.get_str(field).context("employee catalog name missing")?,&actor,session).await?;
      }
      let id=self.next_id(db,"employees",65535,session).await?;item.insert("_id",id as i32);let now=DateTime::now();item.insert("createdAt",now);item.insert("updatedAt",now);item.insert("createdBy",actor.clone());item.insert("updatedBy",actor.clone());
-     db.collection::<Document>("employees").insert_one(item).session(&mut *session).await?;mappings.insert_one(doc!{"_id":key.clone(),"emsysEmployeeId":id as i32,"createdAt":now}).session(&mut *session).await?;self.audit(db,session,&actor,"employees",Bson::Int32(id as i32),"CREATE","Imported legacy employee").await?;Ok(json!({"legacyEmployeeId":legacy,"emsysEmployeeId":id,"status":"created"}))
+     db.collection::<Document>("employees").insert_one(item).session(&mut *session).await?;mappings.insert_one(doc!{"_id":key.clone(),"emsysEmployeeId":id as i32,"createdAt":now}).session(&mut *session).await?;self.audit(db,session,&actor,("employees",Bson::Int32(id as i32)),"CREATE","Imported legacy employee").await?;Ok(json!({"legacyEmployeeId":legacy,"emsysEmployeeId":id,"status":"created"}))
     }).await
             };
             match result {
@@ -304,6 +363,25 @@ impl NativeMigration {
             "activity batches require 1 to 1000 rows"
         );
         let apply = body["apply"].as_bool().unwrap_or(false);
+        let mut creator_ids = HashSet::new();
+        for row in rows {
+            let creator = activity_creator(row)?;
+            if creator > 0 {
+                creator_ids.insert(creator);
+            }
+        }
+        let mut actors = HashMap::new();
+        if !creator_ids.is_empty() {
+            let mut users = db
+                .collection::<Document>("users")
+                .find(doc! {"_id":{"$in":creator_ids.into_iter().collect::<Vec<_>>()}})
+                .projection(doc! {"_id":1,"uid":1,"name":1,"email":1,"userName":1,"fullName":1})
+                .await?;
+            while let Some(user) = users.try_next().await? {
+                let id = number(user.get("_id")).context("invalid activity user identity")?;
+                actors.insert(id, snapshot(&user));
+            }
+        }
         let mut previous = 0;
         let mut logs = Vec::new();
         let (mut missing_description, mut missing_entity, mut unresolved) = (0, 0, 0);
@@ -335,12 +413,12 @@ impl NativeMigration {
                 }
                 "customer" | "customers" | "client" | "clients" => "customers",
                 "invoice" | "invoices" | "factura" | "facturas" => "invoices",
-                "journal" | "journals" => "journals",
-                "barcode" | "barcodes" | "label" | "labels" => "barcodes",
+                "journal" | "journals" | "generaljournal" => "journals",
+                "barcode" | "barcodes" | "label" | "labels" | "barcode_status" => "barcodes",
                 "container" | "containers" => "containers",
                 "route" | "routes" => "routes",
                 "employee" | "employees" => "employees",
-                "user" | "users" => "users",
+                "user" | "users" | "user login" => "users",
                 "branch" | "branches" => "branches",
                 "complaint" | "complaints" => "complaints",
                 "" => "legacy",
@@ -348,45 +426,29 @@ impl NativeMigration {
             };
             let text = description.to_lowercase();
             let contains = |parts: &[&str]| parts.iter().any(|p| text.contains(p));
-            let (action, event, severity) =
-                if contains(&["borrad", "eliminad", "void", "anulad", "deleted"]) {
-                    ("delete", "DELETED", "CRITICAL")
-                } else if contains(&["marcada completa", "marcado completa", "completad"]) {
-                    (
-                        "update",
-                        if origin == "pickups" {
-                            "COMPLETED"
-                        } else {
-                            "UPDATED"
-                        },
-                        "WARNING",
-                    )
-                } else if contains(&["editad", "actualizad", "modificad", "updated", "edited"]) {
-                    ("update", "UPDATED", "WARNING")
-                } else if contains(&["cread", "nuevo", "nueva", "created"]) {
-                    ("create", "CREATED", "INFO")
-                } else {
-                    ("import", "", "INFO")
-                };
-            let name = row["user"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| row["created_by"].as_str())
-                .unwrap_or_default()
-                .trim();
-            let mut actor = doc! {"name":name,"userName":name};
-            let mut users = db
-                .collection::<Document>("users")
-                .find(doc! {"userName":name})
-                .limit(2)
-                .await?;
-            let mut matches = Vec::new();
-            while let Some(user) = users.try_next().await? {
-                matches.push(user)
-            }
-            if !name.is_empty() && matches.len() == 1 {
-                actor = snapshot(&matches[0]);
+            let (action, event, severity) = if raw == "user login" {
+                ("login", "LOGIN", "INFO")
+            } else if contains(&["borrad", "eliminad", "void", "anulad", "deleted"]) {
+                ("delete", "DELETED", "CRITICAL")
+            } else if contains(&["marcada completa", "marcado completa", "completad"]) {
+                (
+                    "update",
+                    if origin == "pickups" {
+                        "COMPLETED"
+                    } else {
+                        "UPDATED"
+                    },
+                    "WARNING",
+                )
+            } else if contains(&["editad", "actualizad", "modificad", "updated", "edited"]) {
+                ("update", "UPDATED", "WARNING")
+            } else if contains(&["cread", "nuevo", "nueva", "created"]) {
+                ("create", "CREATED", "INFO")
             } else {
+                ("import", "", "INFO")
+            };
+            let (actor, unresolved_actor) = activity_actor(row, &actors)?;
+            if unresolved_actor {
                 unresolved += 1;
             }
             let entity = description
@@ -401,7 +463,11 @@ impl NativeMigration {
             if entity.is_empty() {
                 missing_entity += 1
             }
-            let mut log = doc! {"legacyActivityId":id,"collection":origin,"action":action,"severity":severity,"description":description,"createdAt":date(row["time_created"].as_str().context("activity time required")?)?,"user":actor,"legacySource":bson_doc(row)?};
+            let source = activity_source(row)?;
+            let amount = source
+                .get_str("amount")
+                .context("activity source amount missing")?;
+            let mut log = doc! {"legacyActivityId":id,"collection":origin,"action":action,"severity":severity,"description":description,"createdAt":date(row["time_created"].as_str().context("activity time required")?)?,"user":actor,"legacySource":source.clone()};
             if !event.is_empty() {
                 log.insert(
                     "eventType",
@@ -411,7 +477,7 @@ impl NativeMigration {
             if !entity.is_empty() {
                 log.insert("documentId", entity);
             }
-            if !row["amount"].is_null() {
+            if !amount.trim().is_empty() {
                 let value = if let Some(value) = row["amount"].as_str() {
                     serde_json::from_str::<Value>(value).context("invalid activity amount")?
                 } else {
@@ -494,7 +560,7 @@ impl NativeMigration {
    if resource=="invoice-descriptions"{ensure!(id<=65535,"invoice description ID out of range");let price=&body["payload"]["price"];ensure!(price.is_number()&&!price.to_string().starts_with('-'),"nonnegative catalog price required");fields.insert("price",Bson::try_from(price.clone())?);if let Some(current)=&current{ensure!(string(current,"name")==name,"catalog ID belongs to a different name");}}
    else{let content=body["payload"]["content"].as_str().context("coverage content required")?;ensure!(content.len()<=65536,"coverage too large");let mut seen=HashSet::new();let cities=content.split(',').map(|s|s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s|!s.is_empty()).filter(|s|seen.insert(s.to_lowercase())).collect::<Vec<_>>();ensure!(!cities.is_empty()&&cities.len()<=1000,"invalid coverage");ensure!(cities.iter().all(|s|s.chars().any(|c|c.is_alphabetic())),"migration coverage must contain cities only");fields.insert("content",cities.join(", "));fields.insert("cities",cities);fields.insert("zipcodes",Vec::<Bson>::new());fields.insert("zipcodeRanges",Vec::<Bson>::new());if let Some(current)=&current{ensure!(method=="PUT","route ID already exists");ensure!(json_value(Bson::Document(current.clone()))==body["expected"],"route changed after preview");ensure!(current.get_array("zipcodes").map_or(true,|v|v.is_empty())&&current.get_array("zipcodeRanges").map_or(true,|v|v.is_empty()),"cannot replace operator ZIP coverage");}}
    let created=current.is_none();if created{let mut item=fields.clone();item.insert("_id",id);item.insert("createdAt",now);col.insert_one(item).session(&mut *session).await?;}else{col.update_one(doc!{"_id":id},doc!{"$set":fields}).session(&mut *session).await?;}
-   self.audit(db,session,&actor,collection,Bson::Int64(id),"UPDATE","Imported reviewed legacy catalog entry").await?;
+   self.audit(db,session,&actor,(collection,Bson::Int64(id)),"UPDATE","Imported reviewed legacy catalog entry").await?;
    let item=col.find_one(doc!{"_id":id}).session(session).await?.context("catalog readback missing")?;Ok(json!({"status":if created{201}else{200},"payload":{"success":true,"data":json_value(Bson::Document(item))}}))
   }).await
     }
@@ -533,5 +599,62 @@ mod employee_catalog_tests {
         let mut catalog = EmployeeCatalog::from([("manager".into(), ("Manager".into(), false))]);
         assert!(employee_catalog_label(&mut catalog, "manager").is_err());
         assert!(employee_catalog_label(&mut catalog, " ").is_err());
+    }
+}
+
+#[cfg(test)]
+mod activity_migration_tests {
+    use super::*;
+
+    #[test]
+    fn creator_id_resolves_current_users_without_obsolete_username() {
+        let expected = doc! {"_id":7,"name":"Operator"};
+        let actors = HashMap::from([(7, expected.clone())]);
+        let (actor, unresolved) = activity_actor(
+            &json!({"created_by_id":7,"source_username":"legacy-login"}),
+            &actors,
+        )
+        .unwrap();
+        assert_eq!(actor, expected);
+        assert!(!unresolved);
+    }
+
+    #[test]
+    fn missing_creator_id_is_not_rebound_to_another_users_name() {
+        let actors = HashMap::from([(2, doc! {"_id":2,"name":"Operator"})]);
+        let (actor, unresolved) =
+            activity_actor(&json!({"created_by_id":7,"user":"Operator"}), &actors).unwrap();
+        assert!(unresolved);
+        assert!(!actor.contains_key("_id"));
+    }
+
+    #[test]
+    fn anonymous_source_events_do_not_invent_an_administrator() {
+        let (actor, unresolved) =
+            activity_actor(&json!({"created_by_id":0}), &HashMap::new()).unwrap();
+        assert!(!unresolved);
+        assert!(!actor.contains_key("_id"));
+    }
+
+    #[test]
+    fn display_name_without_creator_identity_stays_unresolved() {
+        let actors = HashMap::from([(1, doc! {"_id":1,"name":"Same"})]);
+        let (actor, unresolved) = activity_actor(&json!({"user":"Same"}), &actors).unwrap();
+        assert!(unresolved);
+        assert!(!actor.contains_key("_id"));
+    }
+
+    #[test]
+    fn source_metadata_matches_the_verifier_and_preserves_decimal_text() {
+        let row = json!({"id":9,"created_by_id":7,"description":"raw","description_for_user":"shown",
+            "amount":"123456789.123450","origin":"Invoice","time_created":"2026-11-01T00:00:00+00:00",
+            "user":"","created_by":"","source_username":"joined-only"});
+        assert_eq!(
+            activity_source(&row).unwrap(),
+            doc! {"description":"raw","descriptionForUser":"shown",
+            "amount":"123456789.123450","origin":"Invoice","timeCreated":"2026-11-01T00:00:00+00:00",
+            "user":"","createdBy":"","createdById":7_i64}
+        );
+        assert!(activity_creator(&json!({"created_by_id":-1})).is_err());
     }
 }

@@ -27,6 +27,7 @@ fn native_capability_needs_no_credentials_or_go() {
     let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(value["transport"], "mongodb");
     assert_eq!(value["requiresApi"], false);
+    assert_eq!(value["activitySourceVersion"], 1);
 }
 #[test]
 fn existing_toml_loads_without_api_url_token_or_login() {
