@@ -428,17 +428,33 @@ impl NativeMigration {
         registry.insert_one(&company).await?;
         Ok(json!({"company":json_value(Bson::Document(company)),"database":database}))
     }
+    fn validate_prepare(body: &Value) -> Result<()> {
+        let uid = body["adminUid"].as_str().unwrap_or_default().trim();
+        let email = body["adminEmail"].as_str().unwrap_or_default().trim();
+        let name = body["name"].as_str().unwrap_or_default().trim();
+        ensure!(
+            !uid.is_empty() && uid.len() <= 128 && email.contains('@') && !name.is_empty(),
+            "valid administrator UID/email and company name are required"
+        );
+        Ok(())
+    }
     async fn prepare(&self, company: Option<&str>, body: &Value) -> Result<Value> {
+        Self::validate_prepare(body)?;
+        let identity = FirebaseAdmin::load(&self.config).await?;
+        self.prepare_with_identity(company, body, &identity).await
+    }
+    async fn prepare_with_identity(
+        &self,
+        company: Option<&str>,
+        body: &Value,
+        identity: &FirebaseAdmin,
+    ) -> Result<Value> {
+        Self::validate_prepare(body)?;
         let uid = body["adminUid"].as_str().unwrap_or_default().trim();
         let email = body["adminEmail"].as_str().unwrap_or_default().trim();
         let name = body["name"].as_str().unwrap_or_default().trim();
         let database = body["dbName"].as_str().unwrap_or_default().trim();
         let resume = body["resume"].as_bool().unwrap_or(false);
-        ensure!(
-            !uid.is_empty() && uid.len() <= 128 && email.contains('@') && !name.is_empty(),
-            "valid administrator UID/email and company name are required"
-        );
-        let identity = FirebaseAdmin::load(&self.config).await?;
         let mut tenant = if resume {
             let (tenant, _) = self
                 .company(company.context("resume requires an expected company ID")?)
@@ -611,7 +627,7 @@ impl NativeMigration {
                 .context("selected branch is absent from tenant")?
         } else {
             let id = self.next_id(db, "branches", 65535, session).await?;
-            let branch = doc! {"_id":id as i32,"name":body["name"].as_str().unwrap_or("Office"),"type":"office","code":"OFFICE","active":true,"createdAt":now,"updatedAt":now,"createdBy":actor.clone(),"updatedBy":actor.clone()};
+            let branch = doc! {"_id":id as i32,"name":body["name"].as_str().unwrap_or("Office"),"type":"office","code":"MAIN","settings":{"roundDecimalPlaces":2,"defaultLabelStatus":1},"active":true,"createdAt":now,"updatedAt":now,"createdBy":actor.clone(),"updatedBy":actor.clone()};
             db.collection::<Document>("branches")
                 .insert_one(&branch)
                 .session(&mut *session)
@@ -674,3 +690,7 @@ impl NativeMigration {
         Ok(json_value(Bson::Document(user)))
     }
 }
+
+#[cfg(test)]
+#[path = "migration_prepare_tests.rs"]
+mod prepare_tests;

@@ -249,7 +249,7 @@ Rules:
 * Do not add localhost/public-environment switching logic unless explicitly requested.
 * Interactive API/TUI features must not connect directly to MongoDB. Explicit migration commands use the official Rust driver with configured operator credentials.
 * Do not move business rules from the Go API into the Rust CLI.
-* The API owns database access, authorization, audit logging, and server-side business rules.
+* The API owns interactive feature database access, authorization, audit logging, and server-side business rules. Native migration commands preserve the corresponding tenant, transaction, audit and Firebase identity guards using private operator credentials.
 
 Base API path is `/v1`.
 
@@ -403,7 +403,7 @@ Before completing a feature:
 
 Do not:
 
-* Connect the Rust CLI directly to MongoDB.
+* Connect interactive CLI/TUI features directly to MongoDB; only explicit native migration commands use configured operator credentials.
 * Store passwords.
 * Persist ID tokens into CLI session files; configured migration tokens remain operator-managed inputs.
 * Print or log tokens.
@@ -424,3 +424,8 @@ EMSYS API URL/token, saved login or Go helper/compiler. Preserve single-company
 registry/target checks, transaction and audit boundaries, immutable history and
 profile/company linking guards. Keep `make install-cli` native Rust and default
 to /usr/local/bin. Interactive API/TUI behavior remains unchanged.
+
+`db prepare` supports a brand-new cluster: neither the registry nor tenant database
+needs manual creation. Keep its main branch defaults aligned with API preparation.
+After direct provisioning, restart the API to reload the company registry. See
+README.md for setup, recovery and the gated disposable-replica-set regression.

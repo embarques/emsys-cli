@@ -8,6 +8,7 @@ use mongodb::{
 };
 impl NativeMigration {
     pub(crate) async fn indexes(&self, db: &Database) -> Result<()> {
+        self.inventory_schema(db).await?;
         let resources = Self::resources()?;
         for entry in resources["indexes"]
             .as_array()
@@ -41,6 +42,43 @@ impl NativeMigration {
                 options.collation = Some(mongodb::bson::from_document(bson_doc(&value)?)?);
             }
             db.collection::<Document>(collection).create_index(IndexModel::builder().keys(keys).options(options).build()).await.with_context(||format!("index migration for {collection} failed; reconcile existing index options before retrying"))?;
+        }
+        Ok(())
+    }
+    // Match API provisioning: preflight every existing inventory collection before
+    // installing strict validators or changing indexes. Never rewrite bad records.
+    async fn inventory_schema(&self, db: &Database) -> Result<()> {
+        let resources = Self::resources()?;
+        let validators = resources["validators"]
+            .as_object()
+            .context("inventory validator catalog missing")?;
+        let existing = db.list_collection_names().await?;
+        for (name, value) in validators {
+            if existing.contains(name) {
+                let validator = bson_doc(value)?;
+                ensure!(
+                    db.collection::<Document>(name)
+                        .count_documents(doc! {"$nor":[validator]})
+                        .limit(1)
+                        .await?
+                        == 0,
+                    "{name} contains incompatible inventory records; use a new inventory dataset or an explicitly reviewed migration; no schema or indexes were changed"
+                );
+            }
+        }
+        for (name, value) in validators {
+            let command = if existing.contains(name) {
+                "collMod"
+            } else {
+                "create"
+            };
+            let mut request = doc! {command:name};
+            request.insert("validator", bson_doc(value)?);
+            request.insert("validationLevel", "strict");
+            request.insert("validationAction", "error");
+            db.run_command(request)
+                .await
+                .with_context(|| format!("inventory schema migration for {name} failed"))?;
         }
         Ok(())
     }

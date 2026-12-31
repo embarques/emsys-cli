@@ -8,6 +8,8 @@ pub(crate) struct FirebaseAdmin {
     http: reqwest::Client,
     token: String,
     project: String,
+    #[cfg(test)]
+    test_origin: Option<String>,
 }
 #[derive(Deserialize)]
 struct ServiceAccount {
@@ -24,6 +26,30 @@ struct Assertion<'a> {
     exp: u64,
 }
 impl FirebaseAdmin {
+    #[cfg(test)]
+    pub(crate) fn for_test(origin: String) -> Self {
+        Self {
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("local Firebase fixture client"),
+            token: "test-credential".into(),
+            project: "test-project".into(),
+            test_origin: Some(origin),
+        }
+    }
+    fn endpoint(&self, url: String) -> String {
+        #[cfg(test)]
+        if let Some(origin) = &self.test_origin {
+            let path = url
+                .split_once(".googleapis.com")
+                .expect("Google endpoint")
+                .1;
+            return format!("{origin}{path}");
+        }
+        url
+    }
     pub async fn load(config: &MigrationConnection) -> Result<Self> {
         let path = if !config.service_account.is_empty() {
             std::path::PathBuf::from(&config.service_account)
@@ -84,13 +110,15 @@ impl FirebaseAdmin {
             http,
             token,
             project: account.project_id,
+            #[cfg(test)]
+            test_origin: None,
         })
     }
     async fn lookup(&self, uid: &str) -> Result<Value> {
-        let url = format!(
+        let url = self.endpoint(format!(
             "https://identitytoolkit.googleapis.com/v1/projects/{}/accounts:lookup",
             self.project
-        );
+        ));
         let response = self
             .http
             .post(url)
@@ -129,10 +157,10 @@ impl FirebaseAdmin {
         Ok(())
     }
     fn profile_url(&self, uid: &str) -> Result<reqwest::Url> {
-        let mut url = reqwest::Url::parse(&format!(
+        let mut url = reqwest::Url::parse(&self.endpoint(format!(
             "https://firestore.googleapis.com/v1/projects/{}/databases/(default)/documents/users/",
             self.project
-        ))?;
+        )))?;
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("invalid Firebase project URL"))?
             .pop_if_empty()
@@ -235,10 +263,10 @@ impl FirebaseAdmin {
         claims["companyId"] = json!(company);
         let response = self
             .http
-            .post(format!(
+            .post(self.endpoint(format!(
                 "https://identitytoolkit.googleapis.com/v1/projects/{}/accounts:update",
                 self.project
-            ))
+            )))
             .bearer_auth(&self.token)
             .json(&json!({"localId":uid,"customAttributes":serde_json::to_string(&claims)?}))
             .send()
